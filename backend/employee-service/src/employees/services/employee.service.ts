@@ -140,7 +140,18 @@ export class EmployeeService implements OnModuleInit {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
-      let designationId = dto.designationId || null;
+      // 1. Resolve department FIRST (accepts UUID, code, or name)
+      let resolvedDepartmentId: string | null = null;
+      if (dto.departmentId && dto.departmentId.trim()) {
+        const dVal = dto.departmentId.trim();
+        const dept = await tx.department.findFirst({
+          where: { OR: [{ id: dVal }, { code: dVal }, { name: dVal }] },
+        });
+        resolvedDepartmentId = dept ? dept.id : null;
+      }
+
+      // 2. Find/create designation using the RESOLVED department UUID
+      let designationId = dto.designationId?.trim() || null;
       if (!designationId && dto.jobTitle && dto.jobTitle.trim()) {
         const title = dto.jobTitle.trim();
         const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
@@ -154,30 +165,23 @@ export class EmployeeService implements OnModuleInit {
             data: {
               code: code || ('DESIG_' + Date.now()),
               title,
-              departmentId: dto.departmentId || null,
+              departmentId: resolvedDepartmentId,
             },
           });
           designationId = created.id;
         }
       }
 
-      let resolvedDepartmentId: string | null = null;
-      if (dto.departmentId && dto.departmentId.trim()) {
-        const dVal = dto.departmentId.trim();
-        const dept = await tx.department.findFirst({
-          where: { OR: [{ id: dVal }, { code: dVal }, { name: dVal }] },
-        });
-        resolvedDepartmentId = dept ? dept.id : null;
-      }
-
+      // 3. Resolve designation
       let resolvedDesignationId: string | null = null;
-      const desigCandidate = (dto.designationId || designationId)?.trim();
+      const desigCandidate = designationId?.trim();
       if (desigCandidate) {
         const desig = await tx.designation.findFirst({
           where: { OR: [{ id: desigCandidate }, { code: desigCandidate }, { title: desigCandidate }] },
         });
         resolvedDesignationId = desig ? desig.id : null;
       }
+
 
       const employee = await tx.employee.create({
         data: {
@@ -275,23 +279,33 @@ export class EmployeeService implements OnModuleInit {
     // Determine primary role to sync to auth-service
     const isHr = Boolean(dto.roleId?.includes('HR') || dto.jobTitle?.toUpperCase().includes('HR'));
     const isSuperAdmin = Boolean(dto.roleId?.includes('SUPER'));
-    const targetRole = isSuperAdmin ? 'SUPER_ADMIN' : isHr ? 'HR_ADMIN' : (dto.roleId || 'EMPLOYEE');
+    const normRole = (dto.roleId || '').toUpperCase();
+    const targetRole = isSuperAdmin
+      ? 'SUPER_ADMIN'
+      : isHr
+      ? 'HR_ADMIN'
+      : normRole.includes('EMPLOYEE')
+      ? 'EMPLOYEE'
+      : (dto.roleId || 'EMPLOYEE');
 
     // Automatically sync/provision single credentials to auth-service so login immediately works
-    const authUserId = await this.syncCredentialsToAuthService(
-      result.email,
-      tempPass,
-      `${result.firstName} ${result.lastName}`,
-      result.employeeCode,
-      targetRole,
-    );
+    let authUserId: string | null = null;
+    if (dto.provisionAccount !== false) {
+      authUserId = await this.syncCredentialsToAuthService(
+        result.email,
+        tempPass,
+        `${result.firstName} ${result.lastName}`,
+        result.employeeCode,
+        targetRole,
+      );
 
-    if (authUserId && !result.userId) {
-      await this.prisma.employee.update({
-        where: { employeeCode: result.employeeCode },
-        data: { userId: authUserId },
-      });
-      result.userId = result.employeeCode;
+      if (authUserId && !result.userId) {
+        await this.prisma.employee.update({
+          where: { employeeCode: result.employeeCode },
+          data: { userId: authUserId },
+        });
+        result.userId = authUserId;
+      }
     }
 
     result.temporaryPassword = tempPass;
@@ -374,27 +388,7 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
-    let designationId = dto.designationId;
-    if (!designationId && dto.jobTitle && dto.jobTitle.trim()) {
-      const title = dto.jobTitle.trim();
-      const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
-      const existing = await this.prisma.designation.findFirst({
-        where: { OR: [{ title }, { code }] },
-      });
-      if (existing) {
-        designationId = existing.id;
-      } else {
-        const created = await this.prisma.designation.create({
-          data: {
-            code: code || ('DESIG_' + Date.now()),
-            title,
-            departmentId: dto.departmentId || null,
-          },
-        });
-        designationId = created.id;
-      }
-    }
-
+    
     if (dto.officeIds !== undefined || dto.officeLocationId !== undefined || dto.primaryOfficeId !== undefined) {
       await this.ensureOfficesCache();
       const primaryOffice = dto.primaryOfficeId?.trim() || dto.officeLocationId?.trim();
@@ -457,13 +451,13 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
-    // Resolve departmentId: handle database UUID, code, or name
+    // 1. Resolve department FIRST (UUID, code, or name)
     let resolvedDepartmentId: string | null | undefined = undefined;
     if (dto.departmentId !== undefined) {
-      if (dto.departmentId && dto.departmentId.trim()) {
-        const dVal = dto.departmentId.trim();
+      const deptInput = dto.departmentId?.trim();
+      if (deptInput) {
         const dept = await this.prisma.department.findFirst({
-          where: { OR: [{ id: dVal }, { code: dVal }, { name: dVal }] },
+          where: { OR: [{ id: deptInput }, { code: deptInput }, { name: deptInput }] },
         });
         resolvedDepartmentId = dept ? dept.id : null;
       } else {
@@ -471,19 +465,37 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
-    // Resolve designationId: handle database UUID, code, or title
+    // 2. Resolve designation, or create it using the resolved department UUID
     let resolvedDesignationId: string | null | undefined = undefined;
-    if (dto.designationId !== undefined || designationId !== undefined) {
-      const desigCandidate = (dto.designationId ?? designationId)?.trim();
-      if (desigCandidate) {
-        const desig = await this.prisma.designation.findFirst({
-          where: { OR: [{ id: desigCandidate }, { code: desigCandidate }, { title: desigCandidate }] },
-        });
-        resolvedDesignationId = desig ? desig.id : null;
+    const desigInput = dto.designationId?.trim();
+    if (desigInput) {
+      const desig = await this.prisma.designation.findFirst({
+        where: { OR: [{ id: desigInput }, { code: desigInput }, { title: desigInput }] },
+      });
+      resolvedDesignationId = desig ? desig.id : null;
+    } else if (dto.jobTitle?.trim()) {
+      const title = dto.jobTitle.trim();
+      const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
+      const existing = await this.prisma.designation.findFirst({
+        where: { OR: [{ title }, { code }] },
+      });
+      if (existing) {
+        resolvedDesignationId = existing.id;
       } else {
-        resolvedDesignationId = null;
+        const created = await this.prisma.designation.create({
+          data: {
+            code: code || 'DESIG_' + Date.now(),
+            title,
+            departmentId: resolvedDepartmentId ?? employee.departmentId ?? null,
+          },
+        });
+        resolvedDesignationId = created.id;
       }
+    } else if (dto.designationId !== undefined) {
+      resolvedDesignationId = null; // explicitly cleared
     }
+
+    
 
     const updated = await this.prisma.employee.update({
       where: { id: employee.id },

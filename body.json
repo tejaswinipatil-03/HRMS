@@ -1,0 +1,16 @@
+{
+  "employeeCode": "TEST-EMP-004",
+  "firstName": "Test",
+  "lastName": "Employee",
+  "email": "test.employee004@example.com",
+  "personalEmail": "test.personal004@example.com",
+  "phone": "+91 9000000000",
+  "departmentId": "ENG",
+  "designationId": "",
+  "jobTitle": "QA Tester Test1",
+  "officeIds": ["OFFICE-001"],
+  "officeLocationId": "OFFICE-001",
+  "primaryOfficeId": "OFFICE-001",
+  "employmentStatus": "ACTIVE",
+  "dateOfJoining": "2026-11-04"
+}
