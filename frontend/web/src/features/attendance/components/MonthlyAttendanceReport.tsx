@@ -27,6 +27,7 @@ import DateRangeIcon from '@mui/icons-material/DateRange';
 import type { AttendanceSession } from '../types/attendance';
 import type { Employee } from '../../../types/employee';
 import { downloadCsv } from '../utils/csvExport';
+import { aggregateSessionsByEmployeeDay, buildEmployeeLookup } from '../utils/sessionAggregation';
 
 interface MonthlyAttendanceReportProps {
   open: boolean;
@@ -66,14 +67,7 @@ export function MonthlyAttendanceReport({
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
-  const empMap = useMemo(() => {
-    const map = new Map<string, Employee>();
-    for (const e of employees) {
-      if (e.id) map.set(e.id, e);
-      if (e.employeeCode) map.set(e.employeeCode, e);
-    }
-    return map;
-  }, [employees]);
+  const empMap = useMemo(() => buildEmployeeLookup(employees), [employees]);
 
   // Target prefix: YYYY-MM
   const monthPrefix = `${selectedYear}-${selectedMonth}`;
@@ -98,24 +92,24 @@ export function MonthlyAttendanceReport({
   }
 
   const employeeSummaries = useMemo(() => {
-    const group = new Map<string, AttendanceSession[]>();
-    for (const s of monthlySessions) {
-      const list = group.get(s.employeeId) || [];
-      list.push(s);
-      group.set(s.employeeId, list);
+    const dailyRecords = aggregateSessionsByEmployeeDay(monthlySessions, employees);
+    const group = new Map<string, typeof dailyRecords>();
+    for (const d of dailyRecords) {
+      const list = group.get(d.canonicalEmployeeId) || [];
+      list.push(d);
+      group.set(d.canonicalEmployeeId, list);
     }
 
     const summaries: EmployeeMonthlySummary[] = [];
 
-    // Include all employees who had sessions, or all known employees
-    for (const [empId, empSessions] of group.entries()) {
-      const emp = empMap.get(empId);
-      const daysPresent = new Set(empSessions.map((s) => s.attendanceDate)).size;
-      const onTimeDays = empSessions.filter(
-        (s) => s.checkInStatus === 'ON_TIME' || s.checkInStatus === 'GRACE_PERIOD',
+    for (const [empId, empDays] of group.entries()) {
+      const emp = empMap.get(empId) || empMap.get(empDays[0]?.employeeId);
+      const daysPresent = empDays.length;
+      const onTimeDays = empDays.filter(
+        (d) => d.firstCheckInStatus === 'ON_TIME' || d.firstCheckInStatus === 'GRACE_PERIOD',
       ).length;
-      const lateDays = empSessions.filter((s) => s.checkInStatus === 'LATE').length;
-      const totalSeconds = empSessions.reduce((acc, s) => acc + (s.totalWorkingSeconds || 0), 0);
+      const lateDays = empDays.filter((d) => d.firstCheckInStatus === 'LATE').length;
+      const totalSeconds = empDays.reduce((acc, d) => acc + (d.totalWorkingSeconds || 0), 0);
       const totalHours = Math.round((totalSeconds / 3600) * 10) / 10;
       const avgDailyHours = daysPresent > 0 ? Math.round((totalHours / daysPresent) * 10) / 10 : 0;
 
@@ -134,7 +128,7 @@ export function MonthlyAttendanceReport({
     }
 
     return summaries.sort((a, b) => b.totalHours - a.totalHours);
-  }, [monthlySessions, empMap]);
+  }, [monthlySessions, employees, empMap]);
 
   // Search filter
   const filteredSummaries = useMemo(() => {
@@ -202,7 +196,7 @@ export function MonthlyAttendanceReport({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         {/* Filter Controls */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>

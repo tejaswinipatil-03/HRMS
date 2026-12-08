@@ -25,7 +25,7 @@ const NO_MODULE_MESSAGE =
   'Your account does not have access to any module. Please contact your administrator.';
 
 const EMPLOYEE_WEB_RESTRICTED_MESSAGE =
-  'Access Restricted: The Momo HRMS web portal is exclusively for HR and Administrators. Employees must log in using the Momo HRMS mobile app.';
+  'Access Restricted: The Momo HRMS web portal is exclusively for Managers, HR, and Administrators. Employees must log in using the Momo HRMS mobile app.';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 

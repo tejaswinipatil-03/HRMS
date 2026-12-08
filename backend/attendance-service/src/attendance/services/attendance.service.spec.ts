@@ -554,4 +554,173 @@ describe('AttendanceService', () => {
       expect(today.totalWorkingSecondsToday).toBe(14400);
     });
   });
+
+  describe('heartbeat & watchdog auto-pause', () => {
+    async function sendPeriodicHeartbeats(
+      service: AttendanceService,
+      startMs: number,
+      endMs: number,
+    ) {
+      for (let ts = startMs + 60_000; ts <= endMs; ts += 60_000) {
+        const d = new Date(ts);
+        await service.recordHeartbeat(
+          EMPLOYEE_ID,
+          {
+            officeId: OFFICE_ID,
+            locationEnabled: true,
+            location: { latitude: 18.5204, longitude: 73.8567, accuracyMeters: 10, timestamp: d.toISOString() },
+          },
+          d,
+        );
+      }
+    }
+
+    it('immediately pauses WORKING session at updatedAt when locationEnabled=false', async () => {
+      const { service, notificationClient } = createTestBed();
+      const t0 = new Date('2026-12-06T09:00:00Z');
+      await service.checkIn(EMPLOYEE_ID, buildLocationEvent('hb-ci-1', t0.toISOString()), t0);
+
+      // Periodic heartbeats up to t = 10 min
+      const t10 = new Date('2026-12-06T09:10:00Z');
+      await sendPeriodicHeartbeats(service, t0.getTime(), t10.getTime());
+
+      // Location turned off; next heartbeat arrives at t = 10m30s without location
+      const t10_30 = new Date('2026-12-06T09:10:30Z');
+      const hbOff = await service.recordHeartbeat(
+        EMPLOYEE_ID,
+        { officeId: OFFICE_ID, locationEnabled: false },
+        t10_30,
+      );
+
+      expect(hbOff.session?.status).toBe(AttendanceStatus.PAUSED);
+      expect(hbOff.session?.totalWorkingSeconds).toBe(600); // Frozen strictly at 10m (600s)
+      expect(notificationClient.sendNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipientId: EMPLOYEE_ID,
+          type: 'GEOFENCE_EXIT_WARNING',
+        }),
+      );
+    });
+
+    it('preserves 10-min pause when location is turned off at 10m and back on at 20m (via watchdog + return)', async () => {
+      const { service } = createTestBed();
+      const t0 = new Date('2026-12-06T09:00:00Z');
+      await service.checkIn(EMPLOYEE_ID, buildLocationEvent('hb-ci-2', t0.toISOString()), t0);
+
+      // Periodic heartbeats up to t = 10 min
+      const t10 = new Date('2026-12-06T09:10:00Z');
+      await sendPeriodicHeartbeats(service, t0.getTime(), t10.getTime());
+
+      // Normal Android background jitter (90s after last heartbeat) must NOT falsely pause
+      const t11_30 = new Date('2026-12-06T09:11:30Z');
+      const sweepEarly = await service.runHeartbeatWatchdogSweep(100, t11_30, 180);
+      expect(sweepEarly.paused).toBe(0);
+
+      // Watchdog triggers once 180s pass with no heartbeat (e.g. t = 13m05s)
+      const t13_05 = new Date('2026-12-06T09:13:05Z');
+      const sweep = await service.runHeartbeatWatchdogSweep(100, t13_05, 180);
+      expect(sweep.paused).toBe(1);
+
+      // Employee turns location back ON at t = 20m while app is minimized
+      const t20 = new Date('2026-12-06T09:20:00Z');
+      const hbReturn = await service.recordHeartbeat(
+        EMPLOYEE_ID,
+        {
+          officeId: OFFICE_ID,
+          locationEnabled: true,
+          location: { latitude: 18.5204, longitude: 73.8567, accuracyMeters: 10, timestamp: t20.toISOString() },
+        },
+        t20,
+      );
+
+      expect(hbReturn.session?.status).toBe(AttendanceStatus.WORKING);
+      // Working time MUST be 10m (600s), NOT 20m (1200s)!
+      expect(hbReturn.session?.totalWorkingSeconds).toBe(600);
+      expect(hbReturn.session?.totalPausedSeconds).toBe(600);
+    });
+
+    it('keeps WORKING continuous for 90s-120s background batching delay and pauses only for >180s blackout', async () => {
+      const { service } = createTestBed();
+      const t0 = new Date('2026-12-06T09:00:00Z');
+      await service.checkIn(EMPLOYEE_ID, buildLocationEvent('hb-ci-3', t0.toISOString()), t0);
+
+      const t10 = new Date('2026-12-06T09:10:00Z');
+      await sendPeriodicHeartbeats(service, t0.getTime(), t10.getTime());
+
+      // Normal 2-minute background batching delay must NOT insert a false pause
+      const t12 = new Date('2026-12-06T09:12:00Z');
+      const hbDelayed = await service.recordHeartbeat(
+        EMPLOYEE_ID,
+        {
+          officeId: OFFICE_ID,
+          locationEnabled: true,
+          location: { latitude: 18.5204, longitude: 73.8567, accuracyMeters: 10, timestamp: t12.toISOString() },
+        },
+        t12,
+      );
+      expect(hbDelayed.session?.status).toBe(AttendanceStatus.WORKING);
+      expect(hbDelayed.session?.totalWorkingSeconds).toBe(720);
+      expect(hbDelayed.session?.totalPausedSeconds).toBe(0);
+
+      // True >180s blackout gap (t = 12m to t = 22m) IS recorded as 10m paused time
+      const t22 = new Date('2026-12-06T09:22:00Z');
+      const hbGap = await service.recordHeartbeat(
+        EMPLOYEE_ID,
+        {
+          officeId: OFFICE_ID,
+          locationEnabled: true,
+          location: { latitude: 18.5204, longitude: 73.8567, accuracyMeters: 10, timestamp: t22.toISOString() },
+        },
+        t22,
+      );
+
+      expect(hbGap.session?.status).toBe(AttendanceStatus.WORKING);
+      expect(hbGap.session?.totalWorkingSeconds).toBe(720);
+      expect(hbGap.session?.totalPausedSeconds).toBe(600);
+    });
+  });
+
+  describe('same-day re-check-in punctuality', () => {
+    it('does not mark an afternoon re-check-in as LATE after a morning checkout', async () => {
+      const { service, prisma } = createTestBed();
+      // First check-in at 09:00 IST (03:30 UTC) -> ON_TIME
+      const firstCi = new Date('2026-12-07T03:30:00Z');
+      const s1 = await service.checkIn(EMPLOYEE_ID, buildLocationEvent('rc-ci-1', firstCi.toISOString()), firstCi);
+      expect(s1.session.checkInStatus).toBe('ON_TIME');
+
+      // Check out at 12:00 IST (06:30 UTC)
+      const firstCo = new Date('2026-12-07T06:30:00Z');
+      await service.checkOut(
+        EMPLOYEE_ID,
+        { clientEventId: 'rc-co-1', location: buildLocationEvent('rc-co-1', firstCo.toISOString()).location },
+        firstCo,
+      );
+
+      // Re-check-in at 13:00 IST (07:30 UTC, well after 10:00 AM cutoff) -> still ON_TIME (not LATE)
+      const secondCi = new Date('2026-12-07T07:30:00Z');
+      const s2 = await service.checkIn(EMPLOYEE_ID, buildLocationEvent('rc-ci-2', secondCi.toISOString()), secondCi);
+      expect(s2.session.checkInStatus).toBe('ON_TIME');
+      expect((prisma.sessions[1] as any).reopenReason).toBe('RECHECK_IN');
+    });
+
+    it('marks first check-in after cutoff as LATE, but keeps subsequent re-check-in on same day ON_TIME', async () => {
+      const { service } = createTestBed();
+      // First check-in at 12:19 IST (06:49 UTC) -> LATE
+      const firstCi = new Date('2026-12-07T06:49:00Z');
+      const s1 = await service.checkIn(EMPLOYEE_ID, buildLocationEvent('rc2-ci-1', firstCi.toISOString()), firstCi);
+      expect(s1.session.checkInStatus).toBe('LATE');
+
+      const firstCo = new Date('2026-12-07T07:05:00Z');
+      await service.checkOut(
+        EMPLOYEE_ID,
+        { clientEventId: 'rc2-co-1', location: buildLocationEvent('rc2-co-1', firstCo.toISOString()).location },
+        firstCo,
+      );
+
+      // Second check-in at 12:53 IST (07:23 UTC) -> NOT a second LATE entry
+      const secondCi = new Date('2026-12-07T07:23:00Z');
+      const s2 = await service.checkIn(EMPLOYEE_ID, buildLocationEvent('rc2-ci-2', secondCi.toISOString()), secondCi);
+      expect(s2.session.checkInStatus).toBe('ON_TIME');
+    });
+  });
 });

@@ -208,3 +208,139 @@ model EmployeeAttendanceLock {
   @@map("employee_attendance_locks")
 }
 
+// ---------------------------------------------------------------------------
+// Leave Management, Leave Policies & Comp-Off Models
+// ---------------------------------------------------------------------------
+
+enum LeaveType {
+  CASUAL
+  SICK
+  EARNED
+  COMP_OFF
+  UNPAID
+}
+
+enum LeaveDayType {
+  FULL_DAY
+  FIRST_HALF
+  SECOND_HALF
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model LeavePolicy {
+  id                   String    @id @default(uuid())
+  leaveType            LeaveType @unique @map("leave_type")
+  displayName          String    @map("display_name") @db.VarChar(64)
+  description          String?   @db.VarChar(255)
+  annualQuotaDays      Float?    @map("annual_quota_days")
+  allowHalfDay         Boolean   @default(true) @map("allow_half_day")
+  minAdvanceNoticeDays Int       @default(0) @map("min_advance_notice_days")
+  maxConsecutiveDays   Int?      @map("max_consecutive_days")
+  excludeWeekends      Boolean   @default(true) @map("exclude_weekends")
+  excludeHolidays      Boolean   @default(true) @map("exclude_holidays")
+  compOffExpiryDays    Int?      @map("comp_off_expiry_days")
+  isActive             Boolean   @default(true) @map("is_active")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@map("leave_policies")
+}
+
+model LeaveBalance {
+  id            String    @id @default(uuid())
+  employeeId    String    @map("employee_id") @db.VarChar(64)
+  year          Int
+  leaveType     LeaveType @map("leave_type")
+  allocatedDays Float     @default(0) @map("allocated_days")
+  usedDays      Float     @default(0) @map("used_days")
+  pendingDays   Float     @default(0) @map("pending_days")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@unique([employeeId, year, leaveType])
+  @@index([employeeId])
+  @@map("leave_balances")
+}
+
+model LeaveRequest {
+  id               String         @id @default(uuid())
+  employeeId       String         @map("employee_id") @db.VarChar(64)
+  leaveType        LeaveType      @map("leave_type")
+  dayType          LeaveDayType   @default(FULL_DAY) @map("day_type")
+  startDate        DateTime       @map("start_date") @db.Date
+  endDate          DateTime       @map("end_date") @db.Date
+  totalDays        Float          @map("total_days")
+  reason           String         @db.VarChar(500)
+  targetHrEmail    String?        @map("target_hr_email") @db.VarChar(255)
+  status           ApprovalStatus @default(PENDING)
+  reviewedByUserId String?        @map("reviewed_by_user_id") @db.VarChar(64)
+  reviewedByName   String?        @map("reviewed_by_name") @db.VarChar(128)
+  reviewedAt       DateTime?      @map("reviewed_at")
+  reviewComment    String?        @map("review_comment") @db.VarChar(500)
+  metadata         Json?
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  @@index([employeeId])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("leave_requests")
+}
+
+model CompOffGrantRequest {
+  id                  String         @id @default(uuid())
+  employeeId          String         @map("employee_id") @db.VarChar(64)
+  workedDate          DateTime       @map("worked_date") @db.Date
+  daysRequested       Float          @map("days_requested")
+  workedHours         Float?         @map("worked_hours")
+  attendanceSessionId String?        @map("attendance_session_id") @db.VarChar(64)
+  reason              String         @db.VarChar(500)
+  targetHrEmail       String?        @map("target_hr_email") @db.VarChar(255)
+  status              ApprovalStatus @default(PENDING)
+  reviewedByUserId    String?        @map("reviewed_by_user_id") @db.VarChar(64)
+  reviewedByName      String?        @map("reviewed_by_name") @db.VarChar(128)
+  reviewedAt          DateTime?      @map("reviewed_at")
+  reviewComment       String?        @map("review_comment") @db.VarChar(500)
+  metadata            Json?
+  credit              CompOffCredit?
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  @@index([employeeId])
+  @@index([workedDate])
+  @@index([status])
+  @@map("comp_off_grant_requests")
+}
+
+model CompOffCredit {
+  id             String              @id @default(uuid())
+  employeeId     String              @map("employee_id") @db.VarChar(64)
+  grantRequestId String              @unique @map("grant_request_id")
+  grantedDays    Float               @map("granted_days")
+  remainingDays  Float               @map("remaining_days")
+  earnedDate     DateTime            @map("earned_date") @db.Date
+  expiresAt      DateTime?           @map("expires_at") @db.Date
+  createdAt      DateTime            @default(now()) @map("created_at")
+  grantRequest   CompOffGrantRequest @relation(fields: [grantRequestId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@index([expiresAt])
+  @@map("comp_off_credits")
+}
+
+model PublicHoliday {
+  id        String   @id @default(uuid())
+  date      DateTime @unique @db.Date
+  name      String   @db.VarChar(128)
+  officeId  String?  @map("office_id") @db.VarChar(64)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("public_holidays")
+}
+

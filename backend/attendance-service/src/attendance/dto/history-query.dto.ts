@@ -36,5 +36,15 @@ export class HistoryQueryDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
+  officeId?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  officeIds?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
   all?: string;
 }

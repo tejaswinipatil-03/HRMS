@@ -18,8 +18,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
-import { api } from '../api/client';
-import { GEOFENCE_API_URL } from '../config/env';
+import { fetchOffices } from '../features/geofence/services/geofenceService';
 import { useAuth } from '../context/AuthContext';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { PATHS } from '../routes/paths';
@@ -28,10 +27,17 @@ import {
   fetchCompanyAttendanceHistory,
   fetchCompanyTodayAttendance,
 } from '../features/attendance/services/attendanceService';
+import {
+  fetchCompOffRequests,
+  fetchLeaves,
+  fetchTodayApprovedLeaves,
+} from '../features/leave/services/leaveService';
+import { attendanceApi } from '../api/attendanceApi';
+import type { LeaveRequestItem } from '../features/leave/types/leave';
 import type { Employee, Department } from '../types/employee';
 import type { AttendanceSession } from '../features/attendance/types/attendance';
 import {
-  isEmployeeInAnyOffice,
+  filterEmployeesForViewerScope,
   isEmployeeInOffice,
   resolveHrAssignedOffices,
 } from '../utils/officeJurisdiction';
@@ -67,6 +73,8 @@ export default function HrHomePage() {
   const [offices, setOffices] = useState<OfficeData[]>([]);
   const [historySessions, setHistorySessions] = useState<AttendanceSession[]>([]);
   const [todaySessions, setTodaySessions] = useState<AttendanceSession[]>([]);
+  const [todayLeaves, setTodayLeaves] = useState<LeaveRequestItem[]>([]);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
   // HR Office Jurisdiction Scope State
   const [isHrScoped, setIsHrScoped] = useState(false);
@@ -74,9 +82,6 @@ export default function HrHomePage() {
 
   // Office Filter Selection State
   const [selectedOfficeId, setSelectedOfficeId] = useState<string>('ALL');
-
-  // Live seconds ticker for active WORKING sessions
-  const [liveSecondTick, setLiveSecondTick] = useState(0);
 
   // Concurrency & throttle guards
   const isFetchingRef = useRef(false);
@@ -112,10 +117,9 @@ export default function HrHomePage() {
         return [] as Department[];
       });
 
-      // 3. Fetch Real Workplace Offices (Geofences)
-      const officePromise = api
-        .get<{ data?: OfficeData[] } | OfficeData[]>(`${GEOFENCE_API_URL}/offices`)
-        .then((res) => (Array.isArray(res.data) ? res.data : res.data?.data ?? []))
+      // 3. Fetch Real Workplace Offices Summary (omits heavy polygon vertices)
+      const officePromise = fetchOffices({ summary: true })
+        .then((res) => (Array.isArray(res) ? (res as unknown as OfficeData[]) : []))
         .catch((e) => {
           console.warn('Could not load offices:', e);
           return [] as OfficeData[];
@@ -140,25 +144,80 @@ export default function HrHomePage() {
           return [] as AttendanceSession[];
         });
 
-      const [empRes, deptsData, officesData, histSessions, todaySess] = await Promise.all([
+      // 6. Fetch Today's Approved Leaves & Pending Approvals Count
+      const isHrUser = user?.appRole === 'HR';
+      const isManagerUser = user?.appRole === 'MANAGER';
+      const isScopedReviewer = isHrUser || isManagerUser;
+      const reviewerEmailFilter = isScopedReviewer && user?.email ? { hrEmail: user.email } : undefined;
+      const leavesTodayPromise = fetchTodayApprovedLeaves().catch(() => [] as LeaveRequestItem[]);
+      const pendingCountsPromise = Promise.allSettled([
+        fetchLeaves({ status: 'PENDING', ...(reviewerEmailFilter || {}) }),
+        fetchCompOffRequests({ status: 'PENDING', ...(reviewerEmailFilter || {}) }),
+        attendanceApi.listExceptions({ status: 'PENDING', ...(reviewerEmailFilter || {}) }),
+      ]);
+
+      const [empRes, deptsData, officesData, histSessions, todaySess, leavesToday, pendingRes] = await Promise.all([
         empPromise,
         deptPromise,
         officePromise,
         historyPromise,
         todayPromise,
+        leavesTodayPromise,
+        pendingCountsPromise,
       ]);
 
       const rawEmps = Array.isArray(empRes.data) ? empRes.data : [];
-      const hrScope = await resolveHrAssignedOffices(user, officesData as any);
+      const scope = await resolveHrAssignedOffices(user, officesData as any);
+      const isScopedViewer = Boolean(isScopedReviewer && scope.isScoped);
+      const scopedEmps = isScopedViewer
+        ? filterEmployeesForViewerScope(rawEmps, scope)
+        : rawEmps;
+      const scopedEmpIds = new Set(
+        scopedEmps.flatMap((emp) => [emp.employeeCode, emp.id].filter(Boolean)),
+      );
+      const selfEmp = scope.managerEmployee || scope.hrEmployee;
+      const selfIds = new Set(
+        [selfEmp?.id, selfEmp?.employeeCode, user?.id, user?.username]
+          .filter(Boolean)
+          .map((v) => String(v).trim()),
+      );
 
-      if (user?.appRole === 'HR' && hrScope.isScoped) {
-        const scopedEmps = rawEmps.filter((emp) =>
-          isEmployeeInAnyOffice(emp, hrScope.assignedOffices)
-        );
+      const allowItemForViewer = (item: any) => {
+        if (!isScopedReviewer) return true;
+        if (selfIds.has(String(item.employeeId || '').trim())) return false;
+        const reqRole = String(item?.metadata?.requesterRole || '').toUpperCase();
+        const approverScope = String(item?.metadata?.approverScope || '').toUpperCase();
+        const target = String(
+          item?.metadata?.targetHrEmail || item?.metadata?.hrEmail || item?.metadata?.recipientEmail || '',
+        )
+          .trim()
+          .toLowerCase();
+        if (approverScope === 'ADMIN_ONLY' || reqRole === 'HR' || target === 'admin' || target.includes('admin@') || target.startsWith('admin.')) {
+          return false;
+        }
+        if (isManagerUser && (approverScope === 'HR_AND_ADMIN' || reqRole === 'MANAGER')) {
+          return false;
+        }
+        if (isScopedViewer && !scopedEmpIds.has(item.employeeId)) {
+          return false;
+        }
+        return true;
+      };
+
+      const pendingTotal = pendingRes.reduce((acc, r) => {
+        if (r.status !== 'fulfilled' || !Array.isArray(r.value)) return acc;
+        return acc + r.value.filter(allowItemForViewer).length;
+      }, 0);
+      setPendingApprovalsCount(pendingTotal);
+      setTodayLeaves(
+        isScopedViewer ? leavesToday.filter((lv) => scopedEmpIds.has(lv.employeeId)) : leavesToday,
+      );
+
+      if (isScopedViewer) {
         setEmployees(scopedEmps);
-        setOffices(hrScope.assignedOffices);
+        setOffices(scope.assignedOffices);
         setIsHrScoped(true);
-        setHrJurisdictionLabel(hrScope.jurisdictionLabel);
+        setHrJurisdictionLabel(scope.jurisdictionLabel);
       } else {
         setEmployees(rawEmps);
         setOffices(officesData);
@@ -200,13 +259,13 @@ export default function HrHomePage() {
     void loadDashboardData(false);
   }, [loadDashboardData]);
 
-  // Real-time synchronization: Silent poll ONLY today's live attendance every 20 seconds while visible
+  // Real-time synchronization: Silent poll ONLY today's live attendance every 30 seconds while visible
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         void refreshLiveAttendance();
       }
-    }, 20000);
+    }, 30000);
 
     return () => clearInterval(interval);
   }, [refreshLiveAttendance]);
@@ -229,22 +288,23 @@ export default function HrHomePage() {
     };
   }, [refreshLiveAttendance]);
 
-  // Real-time notification updates (SSE): refresh live attendance
+  // Real-time notification updates (SSE): only refresh live attendance on telemetry/leave events (debounced)
   const { latestNotification } = useNotifications();
 
   useEffect(() => {
-    if (latestNotification) {
-      void refreshLiveAttendance();
-    }
+    if (!latestNotification) return;
+    const relevantTypes = new Set([
+      'CHECKIN_CONFIRMATION',
+      'CHECKOUT_CONFIRMATION',
+      'GEOFENCE_EXIT_WARNING',
+      'GEOFENCE_RETURN',
+      'LEAVE_APPROVED',
+      'COMP_OFF_APPROVED',
+    ]);
+    if (!relevantTypes.has(latestNotification.type)) return;
+    if (Date.now() - lastFetchTimeRef.current < 2000) return;
+    void refreshLiveAttendance();
   }, [latestNotification, refreshLiveAttendance]);
-
-  // 1-second live working timer ticker
-  useEffect(() => {
-    const ticker = setInterval(() => {
-      setLiveSecondTick((prev) => prev + 1);
-    }, 1000);
-    return () => clearInterval(ticker);
-  }, []);
 
   // Today's date string (YYYY-MM-DD)
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
@@ -282,30 +342,44 @@ export default function HrHomePage() {
     });
   }, [allKnownSessions, todaySessions, todayStr, isHrScoped, scopedEmployeeIds]);
 
-  // Map employee ID / employeeCode to their today's session
-  const sessionByEmployee = useMemo(() => {
-    const map = new Map<string, AttendanceSession>();
-    // Sort so active sessions (WORKING / PAUSED) take precedence over closed sessions,
-    // and later checkInAt takes precedence
-    const sorted = [...todaysRecordedSessions].sort((a, b) => {
-      const aActive = a.status === 'WORKING' || a.status === 'PAUSED' ? 1 : 0;
-      const bActive = b.status === 'WORKING' || b.status === 'PAUSED' ? 1 : 0;
-      if (aActive !== bActive) return aActive - bActive;
-      return new Date(a.checkInAt).getTime() - new Date(b.checkInAt).getTime();
-    });
+  // Group all today's sessions per employee chronologically (deduped by session.id)
+  const sessionsByEmployee = useMemo(() => {
+    const map = new Map<string, AttendanceSession[]>();
+    const sorted = [...todaysRecordedSessions].sort(
+      (a, b) => new Date(a.checkInAt).getTime() - new Date(b.checkInAt).getTime(),
+    );
+
+    const pushUnique = (key: string, s: AttendanceSession) => {
+      if (!key) return;
+      const list = map.get(key) || [];
+      if (!list.some((x) => x.id === s.id)) {
+        list.push(s);
+        map.set(key, list);
+      }
+    };
 
     for (const s of sorted) {
-      map.set(s.employeeId, s);
+      pushUnique(s.employeeId, s);
       const match = employees.find(
         (e) => e.id === s.employeeId || e.employeeCode === s.employeeId,
       );
       if (match) {
-        map.set(match.id, s);
-        if (match.employeeCode) map.set(match.employeeCode, s);
+        pushUnique(match.id, s);
+        if (match.employeeCode) pushUnique(match.employeeCode, s);
       }
     }
     return map;
   }, [todaysRecordedSessions, employees]);
+
+  // Primary status session per employee (active session takes precedence, else latest closed)
+  const sessionByEmployee = useMemo(() => {
+    const map = new Map<string, AttendanceSession>();
+    for (const [key, list] of sessionsByEmployee.entries()) {
+      const active = list.find((s) => s.status === 'WORKING' || s.status === 'PAUSED');
+      map.set(key, active || list[list.length - 1]);
+    }
+    return map;
+  }, [sessionsByEmployee]);
 
   // Selected Office Object
   const selectedOffice = useMemo(() => {
@@ -325,17 +399,37 @@ export default function HrHomePage() {
     return employees.filter((emp) => isEmployeeInOffice(emp, selectedOffice));
   }, [employees, selectedOffice]);
 
-  // Total Active employees (respecting selected office)
+  // Total Active / On-Leave employees (respecting selected office)
   const activeEmployees = useMemo(() => {
-    return officeFilteredEmployees.filter(
-      (e) => (e.status || (e as any).employmentStatus || 'ACTIVE') === 'ACTIVE',
-    );
+    return officeFilteredEmployees.filter((e) => {
+      const st = String(e.status || (e as any).employmentStatus || 'ACTIVE').toUpperCase();
+      return st === 'ACTIVE' || st === 'PROBATION' || st === 'ON_LEAVE';
+    });
   }, [officeFilteredEmployees]);
+
+  // Set of employee identifiers on approved leave today
+  const onLeaveEmployeeIds = useMemo(() => {
+    const map = new Map<string, LeaveRequestItem>();
+    for (const lv of todayLeaves) {
+      map.set(lv.employeeId, lv);
+    }
+    return map;
+  }, [todayLeaves]);
+
+  const isEmployeeOnLeaveToday = useCallback(
+    (emp: Employee) => {
+      if (onLeaveEmployeeIds.has(emp.id) || (emp.employeeCode && onLeaveEmployeeIds.has(emp.employeeCode))) {
+        return true;
+      }
+      const st = emp.status || (emp as any).employmentStatus;
+      return st === 'ON_LEAVE';
+    },
+    [onLeaveEmployeeIds],
+  );
 
   // Calculated Overview Metrics (per employee, not raw session count)
   const overviewMetrics: OverviewMetrics = useMemo(() => {
     const totalEmployees = officeFilteredEmployees.length;
-    // Get unique active sessions for active employees
     const uniqueEmployeeSessions = Array.from(
       new Map(
         activeEmployees.map((e) => [
@@ -365,7 +459,10 @@ export default function HrHomePage() {
         s.status !== 'AUTO_CHECKED_OUT',
     ).length;
     const present = working + paused + checkedOut + autoCheckout;
-    const absent = Math.max(0, activeEmployees.length - present);
+    const onLeave = activeEmployees.filter(
+      (e) => !sessionByEmployee.has(e.id) && !sessionByEmployee.has(e.employeeCode) && isEmployeeOnLeaveToday(e),
+    ).length;
+    const absent = Math.max(0, activeEmployees.length - present - onLeave);
 
     return {
       totalEmployees,
@@ -375,8 +472,10 @@ export default function HrHomePage() {
       checkedOut,
       absent,
       autoCheckout,
+      onLeave,
+      pendingApprovals: pendingApprovalsCount,
     };
-  }, [officeFilteredEmployees, sessionByEmployee, activeEmployees]);
+  }, [officeFilteredEmployees, sessionByEmployee, activeEmployees, isEmployeeOnLeaveToday, pendingApprovalsCount]);
 
 
   // Department Stats
@@ -433,7 +532,14 @@ export default function HrHomePage() {
 
     return officeFilteredEmployees
       .map((emp) => {
-        const session = sessionByEmployee.get(emp.id) || sessionByEmployee.get(emp.employeeCode);
+        const empSessions =
+          sessionsByEmployee.get(emp.id) ||
+          sessionsByEmployee.get(emp.employeeCode) ||
+          [];
+        const firstSession = empSessions[0];
+        const session =
+          empSessions.find((s) => s.status === 'WORKING' || s.status === 'PAUSED') ||
+          empSessions[empSessions.length - 1];
         const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || 'Employee';
         const deptName = emp.department?.name || emp.department?.code || 'General';
 
@@ -457,7 +563,7 @@ export default function HrHomePage() {
         }
 
         // Attendance Status
-        let status: LiveAttendanceRow['status'] = 'ABSENT';
+        let status: LiveAttendanceRow['status'] = isEmployeeOnLeaveToday(emp) ? 'ON_LEAVE' : 'ABSENT';
         let checkInTime: string | null = null;
         let workingSeconds = 0;
         let pausedSeconds = 0;
@@ -479,33 +585,31 @@ export default function HrHomePage() {
             status = 'CHECKED_OUT';
           }
 
-          if (session.checkInAt) {
-            const d = new Date(session.checkInAt);
+          if (firstSession?.checkInAt) {
+            const d = new Date(firstSession.checkInAt);
             checkInTime = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
           }
 
-          workingSeconds = session.totalWorkingSeconds || 0;
-          pausedSeconds = session.totalPausedSeconds || 0;
+          workingSeconds = empSessions.reduce((sum, s) => sum + (s.totalWorkingSeconds || 0), 0);
+          pausedSeconds = empSessions.reduce((sum, s) => sum + (s.totalPausedSeconds || 0), 0);
 
-          // Increment working seconds if session is actively WORKING
-          if (status === 'WORKING') {
-            workingSeconds += liveSecondTick % 60;
-          } else if (status === 'PAUSED' && (session as any).currentPauseStartedAt) {
+          // Active session elapsed calculation without triggering 1s full-page re-renders
+          if (status === 'PAUSED' && (session as any).currentPauseStartedAt) {
             const currentPauseDuration = Math.max(
               0,
               Math.floor((Date.now() - new Date((session as any).currentPauseStartedAt).getTime()) / 1000),
             );
-            pausedSeconds = Math.max(pausedSeconds, currentPauseDuration);
+            pausedSeconds += currentPauseDuration;
           }
         }
 
         const workingHours = Math.floor(workingSeconds / 3600);
         const workingMins = Math.floor((workingSeconds % 3600) / 60);
         const workingFormatted =
-          status === 'ABSENT' ? '—' : `${workingHours}h ${String(workingMins).padStart(2, '0')}m`;
+          status === 'ABSENT' || status === 'ON_LEAVE' ? '—' : `${workingHours}h ${String(workingMins).padStart(2, '0')}m`;
 
         const pausedMins = Math.floor(pausedSeconds / 60);
-        const pausedFormatted = status === 'ABSENT' ? '—' : `${String(pausedMins).padStart(2, '0')}m`;
+        const pausedFormatted = status === 'ABSENT' || status === 'ON_LEAVE' ? '—' : `${String(pausedMins).padStart(2, '0')}m`;
 
         return {
           id: emp.id,
@@ -518,18 +622,22 @@ export default function HrHomePage() {
           workingTimeFormatted: workingFormatted,
           pausedTimeFormatted: pausedFormatted,
           profilePhotoUrl: emp.profilePhotoUrl,
+          sessions: empSessions,
+          sessionCount: empSessions.length,
         };
       })
       .filter((row) => {
         // Tab Filtering
         if (selectedFilterTab === 'present') {
-          if (row.status === 'ABSENT') return false;
+          if (row.status === 'ABSENT' || row.status === 'ON_LEAVE') return false;
         } else if (selectedFilterTab === 'working') {
           if (row.status !== 'WORKING') return false;
         } else if (selectedFilterTab === 'paused') {
           if (row.status !== 'PAUSED') return false;
         } else if (selectedFilterTab === 'checked-out') {
           if (row.status !== 'CHECKED_OUT') return false;
+        } else if (selectedFilterTab === 'on-leave') {
+          if (row.status !== 'ON_LEAVE') return false;
         } else if (selectedFilterTab === 'absent') {
           if (row.status !== 'ABSENT') return false;
         } else if (selectedFilterTab === 'auto-checkout') {
@@ -545,7 +653,7 @@ export default function HrHomePage() {
           row.location.toLowerCase().includes(q)
         );
       });
-  }, [officeFilteredEmployees, sessionByEmployee, offices, selectedFilterTab, deferredSearchQuery, liveSecondTick]);
+  }, [officeFilteredEmployees, sessionsByEmployee, offices, selectedFilterTab, deferredSearchQuery, isEmployeeOnLeaveToday]);
 
   const currentDateDisplay = new Date().toLocaleDateString(undefined, {
     weekday: 'long',
@@ -556,8 +664,8 @@ export default function HrHomePage() {
 
   return (
     <DashboardLayout
-      title="Dashboard"
-      subtitle={`HR Administration • ${user?.fullName ? `${user.fullName} • ` : ''}${currentDateDisplay}`}
+      title={user?.appRole === 'MANAGER' ? 'Team Dashboard' : 'Dashboard'}
+      subtitle={`${user?.appRole === 'MANAGER' ? 'Team Management' : 'HR Administration'} • ${user?.fullName ? `${user.fullName} • ` : ''}${currentDateDisplay}`}
       hideUserCard
       maxWidth="xl"
     >
@@ -593,16 +701,18 @@ export default function HrHomePage() {
             </Box>
             <Box>
               <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'text.primary' }}>
-                Office Jurisdiction: {hrJurisdictionLabel}
+                {user?.appRole === 'MANAGER' ? 'Team Scope' : 'Office Jurisdiction'}: {hrJurisdictionLabel}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.82rem' }}>
-                Showing staff, live attendance monitors, working hours, and analytics belonging exclusively to your assigned office.
+                {user?.appRole === 'MANAGER'
+                  ? 'Showing staff, live attendance monitors, working hours, and analytics for your assigned direct reports.'
+                  : 'Showing staff, live attendance monitors, working hours, and analytics belonging exclusively to your assigned office.'}
               </Typography>
             </Box>
           </Box>
           <Chip
             icon={<LocationOnIcon fontSize="small" />}
-            label="Workplace Scoped"
+            label={user?.appRole === 'MANAGER' ? 'Team Scoped' : 'Workplace Scoped'}
             color="secondary"
             size="small"
             sx={{ fontWeight: 600, height: 26 }}
@@ -765,6 +875,7 @@ export default function HrHomePage() {
         loading={loading}
         selectedTab={selectedFilterTab}
         onSelectTab={(tabId) => setSelectedFilterTab(tabId)}
+        onOpenApprovals={() => navigate(PATHS.approvals)}
       />
 
       {/* Section 9 & 10: Charts Row (7-Day Attendance Trend + Department Breakdown) */}
@@ -799,6 +910,7 @@ export default function HrHomePage() {
         totalEmployees={officeFilteredEmployees.length}
         loading={loading}
         selectedFilterTab={selectedFilterTab}
+        onSelectFilterTab={(tabId) => setSelectedFilterTab(tabId)}
         onClearFilter={() => setSelectedFilterTab('total')}
         onSelectEmployee={(empId) => navigate(PATHS.hrEmployeeReport(empId))}
       />

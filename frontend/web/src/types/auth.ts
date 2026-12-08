@@ -1,10 +1,10 @@
 /**
  * Types that mirror the responses of the Momo HRMS auth-service backend.
- * Backend roles are SUPER_ADMIN / HR_ADMIN / EMPLOYEE; the frontend maps them
- * to three "modules": ADMIN / HR / EMPLOYEE (see utils/roles.ts).
+ * Backend roles are SUPER_ADMIN / HR_ADMIN / MANAGER / EMPLOYEE; the frontend maps them
+ * to four modules: ADMIN / HR / MANAGER / EMPLOYEE (see utils/roles.ts).
  */
 
-export type AppRole = 'ADMIN' | 'HR' | 'EMPLOYEE';
+export type AppRole = 'ADMIN' | 'HR' | 'MANAGER' | 'EMPLOYEE';
 
 /** The user object exactly as the backend sends it (login, refresh, /auth/me). */
 export interface BackendUser {

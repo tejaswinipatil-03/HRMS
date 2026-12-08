@@ -23,6 +23,7 @@ import type { AppNotification } from '../types/notification';
 import { NotificationTable } from '../components/NotificationTable';
 import { SendNotificationDialog } from '../components/SendNotificationDialog';
 import { NotificationPreviewDialog } from '../components/NotificationPreviewDialog';
+import { isNotificationVisibleToUser } from '../utils/visibility';
 
 export default function NotificationListPage() {
   const { user } = useAuth();
@@ -45,65 +46,6 @@ export default function NotificationListPage() {
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<AppNotification | null>(null);
 
-  const isNotificationVisibleToUser = useCallback((item: AppNotification) => {
-    if (!user) return false;
-    const meta = (item.metadata || {}) as Record<string, any>;
-    const userEmail = (user.email || '').trim().toLowerCase();
-    const itemRecipEmail = (meta.recipientEmail || meta.email || (item as any).recipientEmail || '').trim().toLowerCase();
-    const itemSenderEmail = (meta.senderEmail || (item as any).senderEmail || '').trim().toLowerCase();
-    const targetMode = (meta.targetMode || (item as any).targetMode || '').trim().toUpperCase();
-    const recipType = (item.recipientType || '').trim().toUpperCase();
-    const recipId = (item.recipientId || '').trim();
-
-    // 1. Broadcasts to All Staff
-    if (recipId === 'ALL' || recipType === 'BROADCAST' || targetMode === 'BROADCAST') {
-      return true;
-    }
-
-    // 2. Direct message to current user (Current user is the RECIPIENT)
-    if (
-      (userEmail && itemRecipEmail === userEmail) ||
-      (userEmail && recipId.toLowerCase() === userEmail) ||
-      (user.username && recipId.toLowerCase() === user.username.toLowerCase()) ||
-      (user.id && recipId === user.id)
-    ) {
-      return true;
-    }
-
-    // 3. Direct message sent BY current user (Current user is the SENDER)
-    if (
-      (userEmail && itemSenderEmail === userEmail) ||
-      (user.username && meta.senderUserId && String(meta.senderUserId).toLowerCase() === user.username.toLowerCase()) ||
-      (user.fullName && item.from && item.from.toLowerCase().includes(user.fullName.toLowerCase())) ||
-      (user.username && item.from && item.from.toLowerCase().includes(user.username.toLowerCase()))
-    ) {
-      return true;
-    }
-
-    // If targeted specifically to an individual, only recipient or sender may see it
-    if (targetMode === 'SPECIFIC' || recipType === 'INDIVIDUAL') {
-      return false;
-    }
-
-    // 4. Role-based rules for broadcasts/requests:
-    if (user.appRole === 'ADMIN') {
-      if (item.type === 'SPECIAL_WORKING_HOURS_REQUEST') return true;
-      if (recipId === 'ADMIN' || recipType === 'ADMIN' || targetMode === 'ADMIN') return true;
-      return false;
-    }
-
-    if (user.appRole === 'HR') {
-      if (item.type === 'SPECIAL_WORKING_HOURS_REQUEST') {
-        const targetHr = String(meta.hrEmail || meta.recipientEmail || recipId || '').toLowerCase();
-        return !targetHr || targetHr === 'hr' || targetHr === userEmail;
-      }
-      if (recipId === 'HR' || recipType === 'HR' || targetMode === 'HR') return true;
-      return false;
-    }
-
-    return false;
-  }, [user]);
-
   const loadNotifications = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -111,7 +53,7 @@ export default function NotificationListPage() {
       // Clean request: /api/v1/notifications without query parameters in URL
       const res = await fetchNotifications();
       const rawItems = res.items ?? [];
-      const visibleItems = rawItems.filter(isNotificationVisibleToUser);
+      const visibleItems = rawItems.filter((item) => isNotificationVisibleToUser(item, user));
       setAllNotifications(visibleItems);
       const unread = visibleItems.filter((n) => !n.isRead).length;
       setUnreadCount(unread);
@@ -124,7 +66,7 @@ export default function NotificationListPage() {
     } finally {
       setLoading(false);
     }
-  }, [isNotificationVisibleToUser, setUnreadCount]);
+  }, [user, setUnreadCount]);
 
   useEffect(() => {
     void loadNotifications();
@@ -132,11 +74,11 @@ export default function NotificationListPage() {
 
   // Synchronize incoming real-time notifications from global context
   useEffect(() => {
-    if (latestNotification) {
+    if (latestNotification && isNotificationVisibleToUser(latestNotification, user)) {
       setAllNotifications((prev) => [latestNotification, ...prev]);
       setFeedback(`New notification: ${latestNotification.title}`);
     }
-  }, [latestNotification]);
+  }, [latestNotification, user]);
 
   // Client-side filtering based on tabs
   const filteredNotifications = useMemo(() => {

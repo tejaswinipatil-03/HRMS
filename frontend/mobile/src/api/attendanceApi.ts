@@ -148,6 +148,29 @@ export async function recordGeofenceReturn(
   return data?.data ?? data;
 }
 
+export interface HeartbeatPayload {
+  officeId: string;
+  locationEnabled: boolean;
+  location?: LocationPayload;
+}
+
+export interface HeartbeatResponse {
+  session: AttendanceSession | null;
+  isInside: boolean;
+}
+
+export async function sendAttendanceHeartbeat(
+  payload: HeartbeatPayload,
+  employeeId?: string,
+): Promise<HeartbeatResponse> {
+  const headers: Record<string, string> = {};
+  if (employeeId) {
+    headers['x-employee-id'] = employeeId;
+  }
+  const { data } = await attendanceClient.post<any>('/attendance/heartbeat', payload, { headers });
+  return data?.data ?? data;
+}
+
 export interface SpecialWorkingHoursRequestPayload {
   employeeId: string;
   attendanceDate: string; // YYYY-MM-DD

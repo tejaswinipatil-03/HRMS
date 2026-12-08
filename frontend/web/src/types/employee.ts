@@ -61,6 +61,16 @@ export interface Employee {
   dateOfJoining: string;
   jobTitle: string;
   department: DepartmentRef;
+  managerId?: string | null;
+  manager?: {
+    id: string;
+    employeeCode: string;
+    firstName: string;
+    lastName: string;
+    name: string;
+    email: string;
+    departmentId?: string | null;
+  } | null;
   role: RoleRef;
   roleId?: string;
   officeLocationId?: string | null;
@@ -137,6 +147,8 @@ export interface EmployeeListQuery {
   roleId?: string;
   status?: EmploymentStatus;
   officeId?: string;
+  managerId?: string;
+  role?: string;
 }
 
 export interface CreateEmployeePayload {
@@ -157,6 +169,7 @@ export interface CreateEmployeePayload {
   jobTitle: string;
   departmentId: string;
   roleId: string;
+  managerId?: string | null;
   officeLocationId?: string | null;
   officeLocationName?: string | null;
   primaryOfficeId?: string | null;
@@ -188,6 +201,7 @@ export interface UpdateEmployeePayload {
   jobTitle?: string;
   departmentId?: string;
   roleId?: string;
+  managerId?: string | null;
   officeLocationId?: string | null;
   officeLocationName?: string | null;
   primaryOfficeId?: string | null;

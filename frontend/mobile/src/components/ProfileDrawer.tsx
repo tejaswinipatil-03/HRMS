@@ -23,6 +23,7 @@ interface ProfileDrawerProps {
   onNavigateNotifications: () => void;
   onNavigateMsgToHr: () => void;
   onNavigateMyAttendance: () => void;
+  onNavigateLeaveManagement: () => void;
   onLogout: () => void;
   user: AuthUser | null;
   employeeProfile: EmployeeProfile | null;
@@ -39,6 +40,7 @@ export function ProfileDrawer({
   onNavigateNotifications,
   onNavigateMsgToHr,
   onNavigateMyAttendance,
+  onNavigateLeaveManagement,
   onLogout,
   user,
   employeeProfile,
@@ -253,6 +255,19 @@ export function ProfileDrawer({
                 <MaterialCommunityIcons name="calendar-month-outline" size={22} color={palette.primary} />
               </View>
               <Text style={styles.menuLabel}>My Attendance</Text>
+              <MaterialCommunityIcons name="chevron-right" size={20} color={palette.muted} />
+            </TouchableOpacity>
+
+            {/* 5. Leave & Comp-Off Option */}
+            <TouchableOpacity
+              style={styles.menuItem}
+              activeOpacity={0.7}
+              onPress={() => handleClose(onNavigateLeaveManagement)}
+            >
+              <View style={[styles.menuIconContainer, { backgroundColor: '#EEF2FF' }]}>
+                <MaterialCommunityIcons name="beach" size={22} color="#4F46E5" />
+              </View>
+              <Text style={styles.menuLabel}>Leave & Comp-Off</Text>
               <MaterialCommunityIcons name="chevron-right" size={20} color={palette.muted} />
             </TouchableOpacity>
           </View>

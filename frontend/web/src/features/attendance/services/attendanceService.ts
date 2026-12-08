@@ -97,6 +97,10 @@ export async function fetchCompanyAttendanceHistory(
     if (query.endDate) params.endDate = query.endDate;
     if (query.page) params.page = query.page;
     if (query.limit) params.limit = query.limit;
+    if (query.officeId) params.officeId = query.officeId;
+    if (query.officeIds) params.officeIds = query.officeIds;
+    if (query.employeeId) params.employeeId = query.employeeId;
+    if (query.all) params.all = String(query.all);
 
     const response = await api.get<PaginatedHistoryResponse | BackendEnvelope<PaginatedHistoryResponse>>(
       `${ATTENDANCE_API_URL}/all-history`,

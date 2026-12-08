@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { useNavigate, useParams } from 'react-router-dom';
+import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -12,11 +13,13 @@ import { getErrorMessage } from '../../../utils/errors';
 import {
   fetchActiveDepartments,
   fetchEmployeeById,
+  fetchManagers,
   fetchRoles,
   updateEmployee,
   updateEmployeeRole,
 } from '../../../services/employeeService';
 import { fetchOffices } from '../../geofence/services/geofenceService';
+import { isEmployeeInAnyOffice, resolveHrAssignedOffices } from '../../../utils/officeJurisdiction';
 import type { Office } from '../../geofence/types/geofence';
 import type {
   CreateEmployeePayload,
@@ -32,11 +35,13 @@ export default function EditEmployeePage() {
   const { user, setNotice } = useAuth();
   const isAdmin = user?.appRole === 'ADMIN';
   const canChangeRole = isAdmin;
+  const canChangeOffices = isAdmin;
 
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [offices, setOffices] = useState<Office[]>([]);
+  const [managers, setManagers] = useState<Employee[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -49,24 +54,28 @@ export default function EditEmployeePage() {
       fetchEmployeeById(id),
       fetchActiveDepartments(),
       fetchRoles(),
-      fetchOffices(),
+      fetchOffices({ summary: true }),
+      fetchManagers().catch(() => [] as Employee[]),
     ])
-      .then(([empData, deptsData, rolesData, officesData]) => {
-        if (mounted) {
-          setEmployee(empData);
-          setDepartments(deptsData);
-          setRoles(
-            Array.isArray(rolesData)
-              ? rolesData.filter(
-                  (r) =>
-                    r.name?.toUpperCase() !== 'MANAGER' &&
-                    (r as any).code?.toUpperCase() !== 'MANAGER' &&
-                    r.id !== 'role-manager'
-                )
-              : []
-          );
-          setOffices(Array.isArray(officesData) ? officesData : []);
+      .then(async ([empData, deptsData, rolesData, officesData, mgrsData]) => {
+        if (!mounted) return;
+        const safeOffices = Array.isArray(officesData) ? officesData : [];
+        if (user?.appRole === 'HR') {
+          const hrScope = await resolveHrAssignedOffices(user, safeOffices);
+          if (!mounted) return;
+          if (hrScope.isScoped && !isEmployeeInAnyOffice(empData, hrScope.assignedOffices)) {
+            setServerError(
+              `Access restricted: this employee is outside your assigned office jurisdiction (${hrScope.jurisdictionLabel}).`,
+            );
+            setEmployee(null);
+            return;
+          }
         }
+        setEmployee(empData);
+        setDepartments(deptsData);
+        setManagers(Array.isArray(mgrsData) ? mgrsData : []);
+        setRoles(Array.isArray(rolesData) ? rolesData : []);
+        setOffices(safeOffices);
       })
       .catch((err) => {
         console.error('Failed to load employee for edit:', err);
@@ -81,7 +90,7 @@ export default function EditEmployeePage() {
     return () => {
       mounted = false;
     };
-  }, [id]);
+  }, [id, user]);
 
   const handleSubmit = async (values: CreateEmployeePayload) => {
     if (!id || !employee) return;
@@ -91,6 +100,16 @@ export default function EditEmployeePage() {
     try {
       // For HR users, preserve the existing role - HR is restricted from modifying roles
       const targetRoleId = canChangeRole ? values.roleId : (employee.roleId || resolvedRoleId);
+
+      // Preserve office assignments for non-Admins
+      const existingOfficeIds =
+        employee.assignedOffices && employee.assignedOffices.length > 0
+          ? employee.assignedOffices.map((o) => o.id)
+          : employee.assignments && employee.assignments.length > 0
+          ? employee.assignments.map((a) => a.officeId)
+          : employee.officeLocationId
+          ? [employee.officeLocationId]
+          : [];
 
       // Update employee profile details including office location and role
       await updateEmployee(id, {
@@ -103,16 +122,17 @@ export default function EditEmployeePage() {
         bloodGroup: values.bloodGroup ? values.bloodGroup.trim() : null,
         jobTitle: values.jobTitle,
         departmentId: values.departmentId,
+        managerId: targetRoleId === 'role-employee' ? (values.managerId ?? '') : '',
         roleId: targetRoleId,
         dateOfJoining: values.dateOfJoining,
         dateOfBirth: values.dateOfBirth ? values.dateOfBirth : null,
         gender: values.gender ?? null,
         address: values.address?.trim() ? values.address.trim() : null,
         profilePhotoUrl: values.profilePhotoUrl?.trim() ? values.profilePhotoUrl.trim() : null,
-        officeLocationId: values.officeLocationId ?? null,
-        officeLocationName: values.officeLocationName ?? null,
-        primaryOfficeId: values.primaryOfficeId ?? null,
-        officeIds: values.officeIds ?? [],
+        officeLocationId: canChangeOffices ? (values.officeLocationId ?? null) : (employee.officeLocationId ?? null),
+        officeLocationName: canChangeOffices ? (values.officeLocationName ?? null) : (employee.officeLocationName ?? null),
+        primaryOfficeId: canChangeOffices ? (values.primaryOfficeId ?? null) : (employee.primaryOfficeId ?? null),
+        officeIds: canChangeOffices ? (values.officeIds ?? []) : existingOfficeIds,
       });
 
       if (canChangeRole && values.roleId) {
@@ -164,8 +184,13 @@ export default function EditEmployeePage() {
 
   if (!employee) {
     return (
-      <DashboardLayout title="Edit Employee" subtitle="Error">
-        <Box sx={{ p: 4, textAlign: 'center' }}>
+      <DashboardLayout title="Edit Employee" subtitle="Access / Load Error">
+        <Box sx={{ p: 4, textAlign: 'center', maxWidth: 560, mx: 'auto' }}>
+          {serverError && (
+            <Alert severity="error" sx={{ mb: 2.5, textAlign: 'left' }}>
+              {serverError}
+            </Alert>
+          )}
           <Button
             startIcon={<ArrowBackIcon />}
             onClick={() => navigate(PATHS.employees)}
@@ -181,10 +206,10 @@ export default function EditEmployeePage() {
     const roleName = employee.role?.name?.toUpperCase();
     if (roleName === 'SUPER_ADMIN') return 'role-super-admin';
     if (roleName === 'HR_ADMIN' || roleName === 'HR') return 'role-hr-admin';
-    if (roleName === 'MANAGER') return 'role-employee';
+    if (roleName === 'MANAGER') return 'role-manager';
     if (roleName === 'EMPLOYEE') return 'role-employee';
-    if (employee.roleId && employee.roleId.startsWith('role-') && employee.roleId !== 'role-manager') return employee.roleId;
-    if (employee.role?.id && employee.role.id.startsWith('role-') && employee.role.id !== 'role-manager') return employee.role.id;
+    if (employee.roleId && employee.roleId.startsWith('role-')) return employee.roleId;
+    if (employee.role?.id && employee.role.id.startsWith('role-')) return employee.role.id;
     return 'role-employee';
   })();
 
@@ -199,6 +224,7 @@ export default function EditEmployeePage() {
     bloodGroup: employee.bloodGroup ?? '',
     jobTitle: employee.jobTitle,
     departmentId: (employee as any).departmentId || employee.department?.id || '',
+    managerId: employee.managerId || employee.manager?.employeeCode || '',
     roleId: resolvedRoleId,
     officeLocationId:
       employee.officeLocationId ??
@@ -260,11 +286,13 @@ export default function EditEmployeePage() {
         departments={departments}
         roles={roles}
         offices={offices}
+        managers={managers}
         onSubmit={handleSubmit}
         onCancel={() => navigate(PATHS.employeeDetails(employee.id))}
         loading={submitting}
         serverError={serverError}
         canChangeRole={canChangeRole}
+        canChangeOffices={canChangeOffices}
       />
     </DashboardLayout>
   );

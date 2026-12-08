@@ -78,6 +78,10 @@ export interface HistoryQuery {
   endDate?: string;
   page?: number;
   limit?: number;
+  officeId?: string;
+  officeIds?: string;
+  employeeId?: string;
+  all?: boolean | string;
 }
 
 export interface CheckInPayload {

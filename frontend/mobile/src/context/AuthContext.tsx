@@ -22,7 +22,7 @@ import { toAuthUser } from '../utils/roles';
 type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated';
 
 export const RESTRICTED_APP_MESSAGE =
-  'Access Restricted: The mobile app is reserved for employees and HR staff. Administrators must use the Momo HRMS web management portal.';
+  'Access Restricted: The mobile app is reserved for employees, managers, and HR staff. Administrators must use the Momo HRMS web management portal.';
 
 const NO_MODULE_MESSAGE =
   'Your account does not have access to any module. Please contact your administrator.';
@@ -181,8 +181,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return;
             }
 
-            // Platform separation: reject ADMIN on mobile, allow EMPLOYEE and HR
-            if (restored.appRole !== 'EMPLOYEE' && restored.appRole !== 'HR') {
+            // Platform separation: reject ADMIN on mobile, allow EMPLOYEE, MANAGER, and HR
+            if (restored.appRole !== 'EMPLOYEE' && restored.appRole !== 'HR' && restored.appRole !== 'MANAGER') {
               await clearTokens();
               endSession(RESTRICTED_APP_MESSAGE);
               return;
@@ -267,8 +267,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error(NO_MODULE_MESSAGE);
       }
 
-      // Platform Separation: allow EMPLOYEE and HR roles on mobile
-      if (loggedIn.appRole !== 'EMPLOYEE' && loggedIn.appRole !== 'HR') {
+      // Platform Separation: allow EMPLOYEE, MANAGER, and HR roles on mobile
+      if (loggedIn.appRole !== 'EMPLOYEE' && loggedIn.appRole !== 'HR' && loggedIn.appRole !== 'MANAGER') {
         await logoutUser().catch(() => {});
         await clearTokens();
         throw new Error(RESTRICTED_APP_MESSAGE);

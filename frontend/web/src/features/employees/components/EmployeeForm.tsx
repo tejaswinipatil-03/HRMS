@@ -17,6 +17,7 @@ import Typography from '@mui/material/Typography';
 import type {
   CreateEmployeePayload,
   Department,
+  Employee,
   EmploymentType,
   Gender,
   Role,
@@ -29,11 +30,13 @@ interface Props {
   departments: Department[];
   roles: Role[];
   offices?: Office[];
+  managers?: Employee[];
   onSubmit: (values: CreateEmployeePayload) => Promise<void>;
   onCancel: () => void;
   loading?: boolean;
   serverError?: string | null;
   canChangeRole?: boolean;
+  canChangeOffices?: boolean;
 }
 
 export function EmployeeForm({
@@ -42,11 +45,13 @@ export function EmployeeForm({
   departments,
   roles,
   offices = [],
+  managers = [],
   onSubmit,
   onCancel,
   loading = false,
   serverError = null,
   canChangeRole = true,
+  canChangeOffices = true,
 }: Props) {
   const [formData, setFormData] = useState<CreateEmployeePayload>({
     employeeCode: initialValues?.employeeCode ?? '',
@@ -61,6 +66,7 @@ export function EmployeeForm({
     jobTitle: initialValues?.jobTitle ?? '',
     departmentId: initialValues?.departmentId ?? '',
     roleId: initialValues?.roleId ?? '',
+    managerId: initialValues?.managerId ?? '',
     officeLocationId: initialValues?.officeLocationId ?? '',
     officeLocationName: initialValues?.officeLocationName ?? '',
     primaryOfficeId: initialValues?.primaryOfficeId ?? '',
@@ -202,9 +208,9 @@ export function EmployeeForm({
           Job title, department, role, and official employee identifiers.
         </Typography>
 
-        {!canChangeRole && (
+        {(!canChangeRole || !canChangeOffices) && (
           <Alert severity="info" sx={{ mb: 2.5, borderRadius: 2 }}>
-            <strong>HR Restriction:</strong> Modifying the organizational role is restricted to Administrators only. Current role assignment is preserved and cannot be changed here.
+            <strong>HR Restriction:</strong> Modifying organizational roles or reassigning office locations is restricted to Administrators only.
           </Alert>
         )}
 
@@ -282,23 +288,20 @@ export function EmployeeForm({
               value={formData.roleId}
               label={`Role ${!canChangeRole ? '(Locked - Admin Only)' : '*'}`}
               disabled={!canChangeRole}
-              onChange={(e) => setFormData((prev) => ({ ...prev, roleId: e.target.value }))}
+              onChange={(e) => {
+                const nextRole = e.target.value;
+                setFormData((prev) => ({
+                  ...prev,
+                  roleId: nextRole,
+                  managerId: nextRole === 'role-employee' ? prev.managerId : '',
+                }));
+              }}
             >
-              {roles
-                .filter((role) => {
-                  const roleName = (role.name || '').toUpperCase();
-                  const roleCode = ((role as any).code || '').toUpperCase();
-                  return (
-                    roleName !== 'MANAGER' &&
-                    roleCode !== 'MANAGER' &&
-                    role.id !== 'role-manager'
-                  );
-                })
-                .map((role) => (
-                  <MenuItem key={role.id} value={role.id}>
-                    {role.name} {role.description ? `— ${role.description}` : ''}
-                  </MenuItem>
-                ))}
+              {roles.map((role) => (
+                <MenuItem key={role.id} value={role.id}>
+                  {role.name} {role.description ? `— ${role.description}` : ''}
+                </MenuItem>
+              ))}
             </Select>
             <FormHelperText>
               {!canChangeRole
@@ -307,8 +310,46 @@ export function EmployeeForm({
             </FormHelperText>
           </FormControl>
 
-          <FormControl fullWidth disabled={loading}>
-            <InputLabel id="office-select-label">Assigned Office Locations</InputLabel>
+          {(formData.roleId === 'role-employee' || formData.roleId?.toUpperCase() === 'EMPLOYEE') && (
+            <FormControl fullWidth disabled={loading}>
+              <InputLabel id="manager-select-label">Assigned Manager (One per Employee)</InputLabel>
+              <Select
+                labelId="manager-select-label"
+                value={formData.managerId ?? ''}
+                label="Assigned Manager (One per Employee)"
+                onChange={(e) => setFormData((prev) => ({ ...prev, managerId: e.target.value }))}
+              >
+                <MenuItem value="">
+                  <em>Unassigned</em>
+                </MenuItem>
+                {managers
+                  .filter((mgr) => {
+                    if (!formData.departmentId) return true;
+                    const mgrDeptId = (mgr.department?.id || mgr.department?.code || '').toLowerCase();
+                    const selDept = departments.find(
+                      (d) => d.id === formData.departmentId || d.code === formData.departmentId,
+                    );
+                    const validIds = [formData.departmentId, selDept?.id, selDept?.code]
+                      .filter(Boolean)
+                      .map((v) => String(v).toLowerCase());
+                    return validIds.includes(mgrDeptId);
+                  })
+                  .map((mgr) => (
+                    <MenuItem key={mgr.id} value={mgr.employeeCode || mgr.id}>
+                      {mgr.firstName} {mgr.lastName} ({mgr.employeeCode})
+                    </MenuItem>
+                  ))}
+              </Select>
+              <FormHelperText>
+                Single reporting manager overseeing this employee within their department
+              </FormHelperText>
+            </FormControl>
+          )}
+
+          <FormControl fullWidth disabled={loading || !canChangeOffices}>
+            <InputLabel id="office-select-label">
+              Assigned Office Locations {!canChangeOffices ? '(Locked - Admin Only)' : ''}
+            </InputLabel>
             <Select
               labelId="office-select-label"
               multiple
@@ -326,7 +367,8 @@ export function EmployeeForm({
                   })
                   .filter((val, idx, arr) => arr.indexOf(val) === idx)
               }
-              label="Assigned Office Locations"
+              label={`Assigned Office Locations ${!canChangeOffices ? '(Locked - Admin Only)' : ''}`}
+              disabled={!canChangeOffices}
               onChange={(e) => {
                 const val = e.target.value;
                 const ids = typeof val === 'string' ? val.split(',') : (val as string[]);
@@ -376,7 +418,9 @@ export function EmployeeForm({
               })}
             </Select>
             <FormHelperText>
-              Workplace locations where the employee can work and mark attendance (first selected is Primary)
+              {!canChangeOffices
+                ? 'Office assignment is locked (restricted to Administrators).'
+                : 'Workplace locations where the employee can work and mark attendance (first selected is Primary)'}
             </FormHelperText>
           </FormControl>
 

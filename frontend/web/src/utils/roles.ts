@@ -4,13 +4,14 @@ import type { AppRole, AuthUser, BackendUser } from '../types/auth';
 export const BACKEND_ROLES = {
   SUPER_ADMIN: 'SUPER_ADMIN',
   HR_ADMIN: 'HR_ADMIN',
+  MANAGER: 'MANAGER',
   EMPLOYEE: 'EMPLOYEE',
 } as const;
 
 /**
  * Backend role -> frontend module.
  * A user can hold several roles, so the highest one wins:
- * SUPER_ADMIN -> ADMIN, HR_ADMIN/HR -> HR, EMPLOYEE -> EMPLOYEE.
+ * SUPER_ADMIN -> ADMIN, HR_ADMIN/HR -> HR, MANAGER -> MANAGER, EMPLOYEE -> EMPLOYEE.
  * Also inspects official company HR email format (e.g. name.surname.hr@domain).
  */
 export function resolveAppRole(roles: readonly string[] = [], email?: string): AppRole | null {
@@ -42,7 +43,12 @@ export function resolveAppRole(roles: readonly string[] = [], email?: string): A
     return 'HR';
   }
 
-  // 3. Employee roles
+  // 3. Manager role
+  if (normRoles.some((r) => r.includes('MANAGER'))) {
+    return 'MANAGER';
+  }
+
+  // 4. Employee roles
   if (normRoles.includes('EMPLOYEE')) {
     return 'EMPLOYEE';
   }
@@ -66,5 +72,6 @@ export function toAuthUser(user: BackendUser): AuthUser {
 export const ROLE_LABELS: Record<AppRole, string> = {
   ADMIN: 'Admin',
   HR: 'HR',
+  MANAGER: 'Manager',
   EMPLOYEE: 'Employee',
 };

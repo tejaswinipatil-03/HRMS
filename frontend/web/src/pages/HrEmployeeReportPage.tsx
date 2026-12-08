@@ -7,7 +7,7 @@ import { EmployeeAttendanceReportView } from '../features/hr/components/Employee
 import { useAuth } from '../context/AuthContext';
 import { fetchOffices } from '../features/geofence/services/geofenceService';
 import {
-  isEmployeeInAnyOffice,
+  filterEmployeesForViewerScope,
   resolveHrAssignedOffices,
 } from '../utils/officeJurisdiction';
 import { fetchEmployees } from '../services/employeeService';
@@ -22,17 +22,14 @@ export default function HrEmployeeReportPage() {
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([fetchEmployees(), fetchOffices()])
+    Promise.all([fetchEmployees(), fetchOffices({ summary: true })])
       .then(async ([empRes, officesData]) => {
         if (!mounted) return;
         const rawEmps = Array.isArray(empRes.data) ? empRes.data : [];
-        if (user?.appRole === 'HR') {
-          const hrScope = await resolveHrAssignedOffices(user, officesData as any);
-          if (hrScope.isScoped && hrScope.assignedOffices.length > 0) {
-            const scoped = rawEmps.filter((emp) =>
-              isEmployeeInAnyOffice(emp, hrScope.assignedOffices)
-            );
-            setEmployees(scoped);
+        if (user?.appRole === 'HR' || user?.appRole === 'MANAGER') {
+          const scope = await resolveHrAssignedOffices(user, officesData as any);
+          if (scope.isScoped) {
+            setEmployees(filterEmployeesForViewerScope(rawEmps, scope));
             return;
           }
         }

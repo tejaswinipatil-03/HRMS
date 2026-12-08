@@ -31,6 +31,7 @@ import {
   getTodayAttendance,
   recordGeofenceExit,
   recordGeofenceReturn,
+  sendAttendanceHeartbeat,
 } from '../api/attendanceApi';
 import type { AttendanceSession, TodayAttendance } from '../api/attendanceApi';
 import { getAttendanceToken, EmployeeProfile } from '../api/employeeApi';
@@ -42,6 +43,7 @@ import {
 } from '../api/geofenceApi';
 import type { Office, VerifyLocationResult } from '../api/geofenceApi';
 import { getUnreadNotificationCount, subscribeUnreadCount } from '../api/notificationApi';
+import { getMyLeaves, LeaveRequestItem } from '../api/leaveApi';
 import { AppButton } from '../components/AppButton';
 import { ErrorMessage } from '../components/ErrorMessage';
 import { ProfileDrawer } from '../components/ProfileDrawer';
@@ -52,7 +54,19 @@ import {
 } from '../components/InAppNotificationBanner';
 import { palette } from '../theme/theme';
 import { getErrorMessage } from '../utils/errors';
-import { promptEnableLocationServices, promptLocationPermission } from '../utils/locationUtils';
+import {
+  promptEnableLocationServices,
+  promptLocationPermission,
+  requestBackgroundLocationPermission,
+} from '../utils/locationUtils';
+import {
+  BG_LOCATION_TASK,
+  markHeartbeatSentNow,
+  saveActiveSessionMeta,
+  saveLastLocationFix,
+  startBackgroundHeartbeatLoop,
+  stopBackgroundHeartbeatLoop,
+} from '../tasks/backgroundLocationTask';
 
 function generateUUID(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -253,6 +267,7 @@ export default function EmployeeHomeScreen() {
   const [activeSession, setActiveSession] = useState<AttendanceSession | null>(null);
   const [workingSeconds, setWorkingSeconds] = useState<number>(0);
   const [loadingAttendance, setLoadingAttendance] = useState(true);
+  const [todayApprovedLeave, setTodayApprovedLeave] = useState<LeaveRequestItem | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [graceSecondsLeft, setGraceSecondsLeft] = useState<number | null>(null);
@@ -288,6 +303,7 @@ export default function EmployeeHomeScreen() {
   const officesCacheRef = useRef<Office[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isTransitioningRef = useRef(false);
+  const bgTaskConfiguredRef = useRef(false);
   const activeSessionRef = useRef<AttendanceSession | null>(null);
   const locationRef = useRef<Location.LocationObjectCoords | null>(null);
   const consecutiveOutsideCountRef = useRef(0);
@@ -352,16 +368,28 @@ export default function EmployeeHomeScreen() {
     }, [loadUnreadCount]),
   );
 
-  // 2. Load today's attendance records from server
+  // 2. Load today's attendance records and approved leave status from server
   const loadAttendance = useCallback(async () => {
     try {
       const empId = employeeProfile?.employeeCode || employeeProfile?.id;
-      const data = await getTodayAttendance(empId);
+      const [data, myLeaves] = await Promise.all([
+        getTodayAttendance(empId),
+        getMyLeaves(empId).catch(() => [] as LeaveRequestItem[]),
+      ]);
+      const todayIso = new Date().toISOString().split('T')[0];
+      const activeLeave = myLeaves.find((l) => {
+        if (l.status !== 'APPROVED') return false;
+        const s = String(l.startDate).slice(0, 10);
+        const e = String(l.endDate).slice(0, 10);
+        return s <= todayIso && e >= todayIso;
+      }) ?? null;
+      setTodayApprovedLeave(activeLeave);
       setTodayData(data);
 
       const running = data.sessions.find(
         (s) => s.status === 'WORKING' || s.status === 'PAUSED',
       ) ?? null;
+      activeSessionRef.current = running;
       setActiveSession(running);
 
       if (running) {
@@ -390,6 +418,7 @@ export default function EmployeeHomeScreen() {
 
   // Helper to update active session and preserve cumulative daily time + special condition credits
   const updateSessionAndWorkingSeconds = useCallback((updatedSession: AttendanceSession) => {
+    activeSessionRef.current = updatedSession;
     setActiveSession(updatedSession);
     setTodayData((prevToday) => {
       if (!prevToday) {
@@ -438,24 +467,29 @@ export default function EmployeeHomeScreen() {
           if (current && current.status === 'WORKING' && !isTransitioningRef.current) {
             isTransitioningRef.current = true;
             try {
+              // 1. Immediately freeze local working timer so no extra seconds tick
+              if (timerRef.current) {
+                clearInterval(timerRef.current);
+                timerRef.current = null;
+              }
+
               const empId = employeeProfile?.employeeCode || employeeProfile?.id;
               const officeTarget =
                 current.officeId || assignedOffice?.id || assignedOffice?.code || 'OFFICE';
-              const updated = await recordGeofenceExit(
+
+              // 2. Immediately send location-off heartbeat so server pauses at exact last valid location time (updatedAt)
+              const hbRes = await sendAttendanceHeartbeat(
                 {
                   officeId: officeTarget,
-                  clientEventId: generateUUID(),
-                  reason: 'LOCATION_OFF',
-                  location: {
-                    latitude: locationRef.current?.latitude || 0,
-                    longitude: locationRef.current?.longitude || 0,
-                    accuracyMeters: 50,
-                    timestamp: new Date().toISOString(),
-                  },
+                  locationEnabled: false,
                 },
                 empId,
               );
-              updateSessionAndWorkingSeconds(updated);
+              markHeartbeatSentNow();
+
+              if (hbRes.session) {
+                updateSessionAndWorkingSeconds(hbRes.session);
+              }
               void loadAttendance();
               setSessionStatusBanner({
                 type: 'PAUSED',
@@ -549,6 +583,13 @@ export default function EmployeeHomeScreen() {
         }
         setLocation(pos.coords);
         locationRef.current = pos.coords;
+        void saveLastLocationFix({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracyMeters: pos.coords.accuracy ?? 10,
+          altitudeMeters: pos.coords.altitude ?? undefined,
+          timestamp: new Date().toISOString(),
+        });
 
         // Step F: Call geofence-service verify endpoint across assigned offices
         // If employee is physically inside ANY assigned workplace (Place A or Place B), detect that office!
@@ -563,17 +604,17 @@ export default function EmployeeHomeScreen() {
           const sessionOfficeId = currentSession?.officeId?.toLowerCase();
           const priorityList = sessionOfficeId
             ? [
-                ...assignedList.filter(
-                  (o) =>
-                    o.id?.toLowerCase() === sessionOfficeId ||
-                    o.code?.toLowerCase() === sessionOfficeId,
-                ),
-                ...assignedList.filter(
-                  (o) =>
-                    o.id?.toLowerCase() !== sessionOfficeId &&
-                    o.code?.toLowerCase() !== sessionOfficeId,
-                ),
-              ]
+              ...assignedList.filter(
+                (o) =>
+                  o.id?.toLowerCase() === sessionOfficeId ||
+                  o.code?.toLowerCase() === sessionOfficeId,
+              ),
+              ...assignedList.filter(
+                (o) =>
+                  o.id?.toLowerCase() !== sessionOfficeId &&
+                  o.code?.toLowerCase() !== sessionOfficeId,
+              ),
+            ]
             : assignedList;
 
           for (const off of priorityList) {
@@ -697,8 +738,29 @@ export default function EmployeeHomeScreen() {
                 isTransitioningRef.current = false;
               }
             } else if (result.isInside) {
-              // Inside and working normally — reset tolerance counter
+              // Inside and working normally — reset tolerance counter and send live heartbeat
               consecutiveOutsideCountRef.current = 0;
+              try {
+                const hbRes = await sendAttendanceHeartbeat(
+                  {
+                    officeId: officeTarget,
+                    locationEnabled: true,
+                    location: {
+                      latitude: pos.coords.latitude,
+                      longitude: pos.coords.longitude,
+                      accuracyMeters: safeAccuracy,
+                      timestamp: new Date().toISOString(),
+                    },
+                  },
+                  empId,
+                );
+                markHeartbeatSentNow();
+                if (hbRes.session) {
+                  updateSessionAndWorkingSeconds(hbRes.session);
+                }
+              } catch {
+                // Non-fatal: background heartbeat / watchdog keeps server in sync
+              }
             }
           }
         } catch (geoErr) {
@@ -802,6 +864,80 @@ export default function EmployeeHomeScreen() {
     }
   }, [activeSession?.status, activeSession?.currentGraceDeadline, loadAttendance]);
 
+  // Helper to start native background location tracking with attractive foreground service
+  const startBackgroundLocationTask = useCallback(async () => {
+    try {
+      startBackgroundHeartbeatLoop();
+      await requestBackgroundLocationPermission();
+      const hasStarted = await Location.hasStartedLocationUpdatesAsync(BG_LOCATION_TASK);
+      if (hasStarted && bgTaskConfiguredRef.current) return;
+
+      await Location.startLocationUpdatesAsync(BG_LOCATION_TASK, {
+        accuracy: Location.Accuracy.High,
+        timeInterval: 30000,
+        distanceInterval: 0,
+        deferredUpdatesInterval: 0,
+        deferredUpdatesDistance: 0,
+        showsBackgroundLocationIndicator: true,
+        pausesUpdatesAutomatically: false,
+        foregroundService: {
+          notificationTitle: '🏢 Momo HRMS • Active Shift',
+          notificationBody: 'Office geofence active • Background tracking running',
+          notificationColor: palette.primary,
+          killServiceOnDestroy: false,
+        },
+      });
+      bgTaskConfiguredRef.current = true;
+    } catch (err) {
+      console.warn('[BgTask] Could not start background location task:', err);
+    }
+  }, []);
+
+  // Helper to stop native background location tracking
+  const stopBackgroundLocationTask = useCallback(async () => {
+    try {
+      bgTaskConfiguredRef.current = false;
+      stopBackgroundHeartbeatLoop();
+      const hasStarted = await Location.hasStartedLocationUpdatesAsync(BG_LOCATION_TASK);
+      if (hasStarted) {
+        await Location.stopLocationUpdatesAsync(BG_LOCATION_TASK);
+      }
+      await saveActiveSessionMeta(null);
+    } catch (err) {
+      console.warn('[BgTask] Could not stop background location task:', err);
+    }
+  }, []);
+
+  // Start/stop background location task reactively alongside active session
+  useEffect(() => {
+    if (loadingAttendance) return;
+
+    if (activeSession && (activeSession.status === 'WORKING' || activeSession.status === 'PAUSED')) {
+      void startBackgroundLocationTask();
+      const empId = employeeProfile?.employeeCode || employeeProfile?.id || user?.id || '';
+      void saveActiveSessionMeta({
+        sessionId: activeSession.id,
+        employeeId: empId,
+        officeId: activeSession.officeId,
+        status: activeSession.status,
+        checkInAt: activeSession.checkInAt,
+      });
+    } else {
+      void stopBackgroundLocationTask();
+    }
+  }, [
+    loadingAttendance,
+    activeSession?.id,
+    activeSession?.status,
+    activeSession?.officeId,
+    activeSession?.checkInAt,
+    startBackgroundLocationTask,
+    stopBackgroundLocationTask,
+    employeeProfile?.employeeCode,
+    employeeProfile?.id,
+    user?.id,
+  ]);
+
   // Continuous Geofence Monitoring for Active (WORKING or PAUSED) session
   useEffect(() => {
     if (!activeSession || (activeSession.status !== 'WORKING' && activeSession.status !== 'PAUSED')) {
@@ -836,9 +972,15 @@ export default function EmployeeHomeScreen() {
       }
     })();
 
-    // Listen to AppState transitions (e.g. returning from Quick Settings or Settings after turning off GPS)
-    const appStateSub = AppState.addEventListener('change', (nextAppState) => {
+    // Listen to AppState transitions (e.g. returning from background, Quick Settings or Settings)
+    const appStateSub = AppState.addEventListener('change', async (nextAppState) => {
       if (nextAppState === 'active' && isMounted) {
+        await loadAttendance();
+        const isServicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
+        if (!isServicesEnabled) {
+          void checkLocationAndGeofence(false, true);
+          return;
+        }
         void checkLocationAndGeofence();
       }
     });
@@ -1029,6 +1171,15 @@ export default function EmployeeHomeScreen() {
       );
 
       setActiveSession(session);
+      if (location) {
+        void saveLastLocationFix({
+          latitude: location.latitude,
+          longitude: location.longitude,
+          accuracyMeters: safeAccuracy,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      void startBackgroundLocationTask();
       const checkInTime = formatTime(session.checkInAt);
       setIsCheckInModalVisible(false);
       setAttendancePhoto(null);
@@ -1116,6 +1267,7 @@ export default function EmployeeHomeScreen() {
       const durationFormatted = formatClock(workingSeconds);
 
       setActiveSession(null);
+      void stopBackgroundLocationTask();
       setCheckOutSuccessModal({
         checkInTime: checkInFormatted,
         checkOutTime,
@@ -1141,8 +1293,8 @@ export default function EmployeeHomeScreen() {
   const isPaused = activeSession?.status === 'PAUSED';
   const hasAssignedOffice = Boolean(
     assignedOffice ||
-      employeeProfile?.officeLocationId ||
-      employeeProfile?.assignedOffice?.id,
+    employeeProfile?.officeLocationId ||
+    employeeProfile?.assignedOffice?.id,
   );
 
   let geofenceUIState: GeofenceUIState = 'NO_OFFICE';
@@ -1579,85 +1731,85 @@ export default function EmployeeHomeScreen() {
             {/* SPECIAL CONDITION WORKING HOURS BREAKDOWN */}
             {Boolean(
               todayData?.totalSpecialConditionSecondsToday &&
-                todayData.totalSpecialConditionSecondsToday > 0,
+              todayData.totalSpecialConditionSecondsToday > 0,
             ) && (
-              <View style={styles.specialConditionCard}>
-                <View style={styles.specialConditionHeader}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <MaterialCommunityIcons
-                      name="star-circle"
-                      size={18}
-                      color="#7C3AED"
-                      style={{ marginRight: 6 }}
-                    />
-                    <Text style={styles.specialConditionTitle}>
-                      Special Condition Working Hours
-                    </Text>
+                <View style={styles.specialConditionCard}>
+                  <View style={styles.specialConditionHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <MaterialCommunityIcons
+                        name="star-circle"
+                        size={18}
+                        color="#7C3AED"
+                        style={{ marginRight: 6 }}
+                      />
+                      <Text style={styles.specialConditionTitle}>
+                        Special Condition Working Hours
+                      </Text>
+                    </View>
+                    <View style={styles.specialConditionBadge}>
+                      <Text style={styles.specialConditionBadgeText}>HR APPROVED</Text>
+                    </View>
                   </View>
-                  <View style={styles.specialConditionBadge}>
-                    <Text style={styles.specialConditionBadgeText}>HR APPROVED</Text>
-                  </View>
-                </View>
 
-                <View style={styles.specialConditionRow}>
-                  <View style={styles.specialConditionStat}>
-                    <Text style={styles.specialConditionStatLabel}>Regular</Text>
-                    <Text style={styles.specialConditionStatVal}>
-                      {formatClock(
-                        todayData?.totalRegularWorkingSecondsToday ??
+                  <View style={styles.specialConditionRow}>
+                    <View style={styles.specialConditionStat}>
+                      <Text style={styles.specialConditionStatLabel}>Regular</Text>
+                      <Text style={styles.specialConditionStatVal}>
+                        {formatClock(
+                          todayData?.totalRegularWorkingSecondsToday ??
                           Math.max(
                             0,
                             workingSeconds -
-                              (todayData?.totalSpecialConditionSecondsToday || 0),
+                            (todayData?.totalSpecialConditionSecondsToday || 0),
                           ),
-                      )}
-                    </Text>
+                        )}
+                      </Text>
+                    </View>
+
+                    <View style={styles.specialConditionDivider} />
+
+                    <View style={styles.specialConditionStat}>
+                      <Text style={styles.specialConditionStatLabel}>Special Credit</Text>
+                      <Text
+                        style={[
+                          styles.specialConditionStatVal,
+                          { color: '#7C3AED' },
+                        ]}
+                      >
+                        +{formatClock(todayData?.totalSpecialConditionSecondsToday || 0)}
+                      </Text>
+                    </View>
+
+                    <View style={styles.specialConditionDivider} />
+
+                    <View style={styles.specialConditionStat}>
+                      <Text style={styles.specialConditionStatLabel}>Total Hours</Text>
+                      <Text
+                        style={[
+                          styles.specialConditionStatVal,
+                          { color: palette.primary, fontWeight: '800' },
+                        ]}
+                      >
+                        {formatClock(workingSeconds)}
+                      </Text>
+                    </View>
                   </View>
 
-                  <View style={styles.specialConditionDivider} />
-
-                  <View style={styles.specialConditionStat}>
-                    <Text style={styles.specialConditionStatLabel}>Special Credit</Text>
-                    <Text
-                      style={[
-                        styles.specialConditionStatVal,
-                        { color: '#7C3AED' },
-                      ]}
-                    >
-                      +{formatClock(todayData?.totalSpecialConditionSecondsToday || 0)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.specialConditionDivider} />
-
-                  <View style={styles.specialConditionStat}>
-                    <Text style={styles.specialConditionStatLabel}>Total Hours</Text>
-                    <Text
-                      style={[
-                        styles.specialConditionStatVal,
-                        { color: palette.primary, fontWeight: '800' },
-                      ]}
-                    >
-                      {formatClock(workingSeconds)}
-                    </Text>
-                  </View>
+                  {Boolean(
+                    todayData?.sessions?.find((s) => s.specialConditionReason)
+                      ?.specialConditionReason,
+                  ) && (
+                      <Text style={styles.specialConditionReasonText}>
+                        Note: "
+                        {
+                          todayData?.sessions?.find((s) => s.specialConditionReason)
+                            ?.specialConditionReason
+                        }
+                        "
+                      </Text>
+                    )}
                 </View>
-
-                {Boolean(
-                  todayData?.sessions?.find((s) => s.specialConditionReason)
-                    ?.specialConditionReason,
-                ) && (
-                  <Text style={styles.specialConditionReasonText}>
-                    Note: "
-                    {
-                      todayData?.sessions?.find((s) => s.specialConditionReason)
-                        ?.specialConditionReason
-                    }
-                    "
-                  </Text>
-                )}
-              </View>
-            )}
+              )}
 
             {/* STATUS BANNER NOTIFICATION */}
             {sessionStatusBanner && (
@@ -1696,9 +1848,28 @@ export default function EmployeeHomeScreen() {
               </View>
             )}
 
-            {/* DYNAMIC ACTION BUTTON WITH 6 STATES */}
+            {/* DYNAMIC ACTION BUTTON WITH 6 STATES + APPROVED LEAVE GUARD */}
             <View style={styles.actionContainer}>
-              {isWorking ? (
+              {todayApprovedLeave && todayApprovedLeave.dayType === 'FULL_DAY' && !isWorking && !isPaused ? (
+                <View
+                  style={{
+                    backgroundColor: '#EEF2FF',
+                    borderWidth: 1,
+                    borderColor: '#C7D2FE',
+                    borderRadius: 14,
+                    padding: 16,
+                    alignItems: 'center',
+                  }}
+                >
+                  <MaterialCommunityIcons name="beach" size={28} color="#4F46E5" />
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: '#312E81', marginTop: 6 }}>
+                    On Approved Leave Today
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#4338CA', textAlign: 'center', marginTop: 4 }}>
+                    {todayApprovedLeave.leaveType.replace('_', '-')} Leave • Check-in is disabled for full-day approved leave.
+                  </Text>
+                </View>
+              ) : isWorking ? (
                 // Checked In -> Check Out Action
                 <View>
                   <AppButton
@@ -1952,8 +2123,8 @@ export default function EmployeeHomeScreen() {
                   isWorking
                     ? palette.success
                     : isAutoCheckedOut
-                    ? '#D97706'
-                    : palette.primary
+                      ? '#D97706'
+                      : palette.primary
                 }
                 style={styles.metricIcon}
               />
@@ -1965,12 +2136,12 @@ export default function EmployeeHomeScreen() {
                     color: isWorking
                       ? palette.success
                       : isPaused
-                      ? '#D97706'
-                      : isAutoCheckedOut
-                      ? '#D97706'
-                      : todayData?.sessions.length
-                      ? palette.primary
-                      : palette.muted,
+                        ? '#D97706'
+                        : isAutoCheckedOut
+                          ? '#D97706'
+                          : todayData?.sessions.length
+                            ? palette.primary
+                            : palette.muted,
                   },
                 ]}
                 numberOfLines={1}
@@ -1978,12 +2149,12 @@ export default function EmployeeHomeScreen() {
                 {isWorking
                   ? 'Working'
                   : isPaused
-                  ? 'Paused (Grace)'
-                  : isAutoCheckedOut
-                  ? 'Auto Checked Out'
-                  : todayData?.sessions.length
-                  ? 'Completed'
-                  : 'Not Checked In'}
+                    ? 'Paused (Grace)'
+                    : isAutoCheckedOut
+                      ? 'Auto Checked Out'
+                      : todayData?.sessions.length
+                        ? 'Completed'
+                        : 'Not Checked In'}
               </Text>
             </Card.Content>
           </Card>
@@ -2006,9 +2177,18 @@ export default function EmployeeHomeScreen() {
           </Card>
         </View>
 
-        {/* NAVIGATION TO FULL HISTORY */}
+        {/* NAVIGATION TO FULL HISTORY & LEAVE */}
         <TouchableOpacity
           style={styles.historyBtn}
+          activeOpacity={0.7}
+          onPress={() => navigation.navigate('LeaveManagement')}
+        >
+          <Text style={styles.historyBtnText}>Apply Leave & Manage Comp-Off</Text>
+          <MaterialCommunityIcons name="beach" size={18} color={palette.primary} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.historyBtn, { marginTop: 10 }]}
           activeOpacity={0.7}
           onPress={() => navigation.navigate('MyAttendance')}
         >
@@ -2025,6 +2205,7 @@ export default function EmployeeHomeScreen() {
         onNavigateNotifications={() => navigation.navigate('Notifications')}
         onNavigateMsgToHr={() => navigation.navigate('MsgToHr')}
         onNavigateMyAttendance={() => navigation.navigate('MyAttendance')}
+        onNavigateLeaveManagement={() => navigation.navigate('LeaveManagement')}
         onLogout={() => {
           Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
             { text: 'Cancel', style: 'cancel' },

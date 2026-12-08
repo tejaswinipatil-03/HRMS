@@ -7,6 +7,7 @@ export const PATHS = {
   employee: '/employee',
   hr: '/hr',
   admin: '/admin',
+  departments: '/admin/departments',
   employees: '/admin/employees',
   addEmployee: '/admin/employees/new',
   importEmployees: '/admin/employees/import',
@@ -25,6 +26,8 @@ export const PATHS = {
   editGeofence: (id: string) => `/geofences/${id}/edit`,
   notifications: '/notifications',
   notificationHistory: '/notifications/history',
+  approvals: '/approvals',
+  leaveManagement: '/leave',
   hrEmployeeReport: (id: string) => `/hr/reports/${id}`,
   hrEmployeeReportPattern: '/hr/reports/:id',
   unauthorized: '/unauthorized',
@@ -38,6 +41,7 @@ export function homePathForUser(user: AuthUser | null): string {
     case 'ADMIN':
       return PATHS.admin;
     case 'HR':
+    case 'MANAGER':
       return PATHS.hr;
     case 'EMPLOYEE':
       return PATHS.unauthorized;

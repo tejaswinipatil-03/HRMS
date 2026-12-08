@@ -24,14 +24,19 @@ export class SseService {
   /**
    * Subscribe to live notifications for a specific recipient (or broadcast).
    */
-  getRecipientStream(recipientId: string, email?: string): Observable<MessageEvent> {
+  getRecipientStream(recipientId: string, email?: string, role?: string): Observable<MessageEvent> {
     const cleanEmail = email ? email.trim().toLowerCase() : null;
     const cleanId = recipientId ? recipientId.trim().toLowerCase() : null;
+    const rolesArray = (role || '')
+      .split(',')
+      .map((r) => r.trim().toUpperCase())
+      .filter(Boolean);
 
     return this.eventStream$.asObservable().pipe(
       filter((event) => {
         const notif = event.notification || {};
         const notifType = notif.type || (event as any).type || '';
+        const meta = (notif.metadata || {}) as Record<string, any>;
         const isEntryLeave = [
           'CHECKIN_CONFIRMATION',
           'CHECKOUT_CONFIRMATION',
@@ -40,12 +45,22 @@ export class SseService {
         ].includes(notifType);
 
         const isSubscriberAdmin =
-          cleanId === 'admin' || (cleanEmail ? cleanEmail.includes('admin') : false);
+          rolesArray.some((r) => ['ADMIN', 'SUPER_ADMIN'].includes(r)) ||
+          cleanId === 'admin' ||
+          (cleanEmail ? cleanEmail.includes('admin') : false);
         const isSubscriberHr =
-          cleanId === 'hr' || (cleanEmail ? (cleanEmail.includes('.hr@') || cleanEmail.includes('hr@')) : false);
+          !isSubscriberAdmin &&
+          (rolesArray.some((r) => ['HR', 'HR_ADMIN'].includes(r)) ||
+            cleanId === 'hr' ||
+            (cleanEmail ? (cleanEmail.includes('.hr@') || cleanEmail.includes('hr@')) : false));
+        const isSubscriberManager =
+          !isSubscriberAdmin &&
+          !isSubscriberHr &&
+          (rolesArray.some((r) => r.includes('MANAGER')) || cleanId === 'manager');
 
-        if (isEntryLeave && (isSubscriberAdmin || isSubscriberHr)) {
-          return false;
+        // Entry/leave telemetry streams to Admin, HR, and Manager subscribers for live monitor updates
+        if (isEntryLeave && (isSubscriberAdmin || isSubscriberHr || isSubscriberManager)) {
+          return true;
         }
 
         // Global Broadcasts
@@ -54,20 +69,32 @@ export class SseService {
           return true;
         }
 
-        // Role-targeted broadcasts
-        if ((event.recipientId === 'HR' || event.recipientType === 'HR') && isSubscriberHr) {
-          return true;
+        // Role-targeted events (strict isolation between ADMIN, HR, and MANAGER)
+        if ((event.recipientId === 'ADMIN' || event.recipientType === 'ADMIN')) {
+          return isSubscriberAdmin;
         }
-        if ((event.recipientId === 'ADMIN' || event.recipientType === 'ADMIN') && isSubscriberAdmin) {
-          return true;
-        }
-
-        // HR workflow requests
-        if (notifType === 'SPECIAL_WORKING_HOURS_REQUEST' && isSubscriberHr) {
-          return true;
+        if (event.recipientId === 'HR' && event.recipientType === 'HR') {
+          return isSubscriberHr;
         }
 
-        const meta = (notif.metadata || {}) as Record<string, any>;
+        // Approval request events targeted individually by hierarchy
+        const isApprovalRequestType =
+          notifType === 'SPECIAL_WORKING_HOURS_REQUEST' ||
+          notifType === 'LEAVE_REQUESTED' ||
+          notifType === 'COMP_OFF_REQUESTED';
+
+        if (isApprovalRequestType) {
+          const eventTarget = String(meta.recipientEmail || event.recipientId || '').toLowerCase();
+          if (cleanEmail && eventTarget === cleanEmail) return true;
+          if (cleanId && eventTarget === cleanId) return true;
+          if (isSubscriberManager && cleanEmail && String(meta.targetManagerEmail || '').toLowerCase() === cleanEmail) {
+            return true;
+          }
+          if (isSubscriberHr && (event.recipientId === 'HR' || eventTarget === 'hr')) {
+            return true;
+          }
+          return false;
+        }
 
         // Sender match (sender should always receive live confirmation in their feed)
         const metaSenderEmail = String(meta.senderEmail || '').toLowerCase();
@@ -96,10 +123,10 @@ export class SseService {
       }),
       map(
         (event) =>
-          ({
-            data: event.notification,
-            type: 'notification',
-          } as MessageEvent),
+        ({
+          data: event.notification,
+          type: 'notification',
+        } as MessageEvent),
       ),
     );
   }

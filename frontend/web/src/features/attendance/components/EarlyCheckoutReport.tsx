@@ -27,6 +27,8 @@ import DirectionsRunIcon from '@mui/icons-material/DirectionsRun';
 import type { AttendanceSession } from '../types/attendance';
 import type { Employee } from '../../../types/employee';
 import { downloadCsv } from '../utils/csvExport';
+import { aggregateSessionsByEmployeeDay, buildEmployeeLookup } from '../utils/sessionAggregation';
+import { SessionSegmentsBadge } from './SessionSegmentsBadge';
 
 interface EarlyCheckoutReportProps {
   open: boolean;
@@ -52,43 +54,36 @@ export function EarlyCheckoutReport({
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
-  const empMap = useMemo(() => {
-    const map = new Map<string, Employee>();
-    for (const e of employees) {
-      if (e.id) map.set(e.id, e);
-      if (e.employeeCode) map.set(e.employeeCode, e);
-    }
-    return map;
-  }, [employees]);
+  const empMap = useMemo(() => buildEmployeeLookup(employees), [employees]);
 
   const thresholdSeconds = expectedHours * 3600;
 
-  // Filter completed or checked out sessions with total working hours below expected threshold
-  const earlySessions = useMemo(() => {
-    return sessions.filter((s) => {
-      // Must have checked out (either normally or via manual)
-      if (!s.checkOutAt && s.status === 'WORKING') return false;
-      if (s.totalWorkingSeconds >= thresholdSeconds) return false;
-      if (startDate && s.attendanceDate < startDate) return false;
-      if (endDate && s.attendanceDate > endDate) return false;
+  // Aggregate by (employee, date) so combined split shifts are evaluated against expected daily shift hours
+  const earlyDays = useMemo(() => {
+    const daily = aggregateSessionsByEmployeeDay(sessions, employees);
+    return daily.filter((d) => {
+      if (d.hasActiveSession) return false;
+      if (d.totalWorkingSeconds >= thresholdSeconds) return false;
+      if (startDate && d.attendanceDate < startDate) return false;
+      if (endDate && d.attendanceDate > endDate) return false;
       return true;
     });
-  }, [sessions, thresholdSeconds, startDate, endDate]);
+  }, [sessions, employees, thresholdSeconds, startDate, endDate]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return earlySessions;
-    return earlySessions.filter((s) => {
-      const emp = empMap.get(s.employeeId);
+    if (!q) return earlyDays;
+    return earlyDays.filter((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}`.toLowerCase() : '';
-      const code = (emp?.employeeCode || s.employeeId).toLowerCase();
+      const code = (emp?.employeeCode || d.canonicalEmployeeId).toLowerCase();
       const dept = (emp?.department?.name || '').toLowerCase();
       return name.includes(q) || code.includes(q) || dept.includes(q);
     });
-  }, [earlySessions, search, empMap]);
+  }, [earlyDays, search, empMap]);
 
   const totalEarly = filteredRows.length;
-  const distinctEmployees = new Set(filteredRows.map((s) => s.employeeId)).size;
+  const distinctEmployees = new Set(filteredRows.map((d) => d.canonicalEmployeeId)).size;
 
   const handleExport = () => {
     const headers = [
@@ -96,22 +91,22 @@ export function EarlyCheckoutReport({
       'Employee Name',
       'Department',
       'Attendance Date',
-      'Check-In Time',
-      'Check-Out Time',
-      'Actual Working Hours',
+      'First Check-In',
+      'Last Check-Out',
+      'Combined Working Hours',
       'Expected Shift Hours',
       'Shortfall Hours',
     ];
-    const rows = filteredRows.map((s) => {
-      const emp = empMap.get(s.employeeId);
+    const rows = filteredRows.map((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}` : 'N/A';
-      const code = emp?.employeeCode || s.employeeId;
+      const code = emp?.employeeCode || d.canonicalEmployeeId;
       const dept = emp?.department?.name || 'General';
-      const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString() : 'N/A';
-      const checkOutTime = s.checkOutAt ? new Date(s.checkOutAt).toLocaleTimeString() : 'N/A';
-      const actualHours = (s.totalWorkingSeconds / 3600).toFixed(2);
-      const shortfall = Math.max(0, expectedHours - s.totalWorkingSeconds / 3600).toFixed(2);
-      return [code, name, dept, s.attendanceDate, checkInTime, checkOutTime, actualHours, expectedHours, shortfall];
+      const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString() : 'N/A';
+      const checkOutTime = d.lastCheckOutAt ? new Date(d.lastCheckOutAt).toLocaleTimeString() : 'N/A';
+      const actualHours = (d.totalWorkingSeconds / 3600).toFixed(2);
+      const shortfall = Math.max(0, expectedHours - d.totalWorkingSeconds / 3600).toFixed(2);
+      return [code, name, dept, d.attendanceDate, checkInTime, checkOutTime, actualHours, expectedHours, shortfall];
     });
     downloadCsv(`early_checkout_report_${startDate}_to_${endDate}`, headers, rows);
   };
@@ -137,7 +132,7 @@ export function EarlyCheckoutReport({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         {/* Filter Controls */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -207,28 +202,33 @@ export function EarlyCheckoutReport({
               ) : (
                 filteredRows
                   .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
-                  .map((s) => {
-                    const emp = empMap.get(s.employeeId);
-                    const name = emp ? `${emp.firstName} ${emp.lastName}` : s.employeeId;
-                    const code = emp?.employeeCode || s.employeeId;
+                  .map((d) => {
+                    const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
+                    const name = emp ? `${emp.firstName} ${emp.lastName}` : d.canonicalEmployeeId;
+                    const code = emp?.employeeCode || d.canonicalEmployeeId;
                     const dept = emp?.department?.name || 'General';
-                    const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
-                    const checkOutTime = s.checkOutAt ? new Date(s.checkOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Incomplete';
-                    const actualHours = (s.totalWorkingSeconds / 3600).toFixed(1);
-                    const shortfallHours = Math.max(0, expectedHours - s.totalWorkingSeconds / 3600).toFixed(1);
+                    const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+                    const checkOutTime = d.lastCheckOutAt ? new Date(d.lastCheckOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Incomplete';
+                    const actualHours = (d.totalWorkingSeconds / 3600).toFixed(1);
+                    const shortfallHours = Math.max(0, expectedHours - d.totalWorkingSeconds / 3600).toFixed(1);
 
                     return (
-                      <TableRow key={s.id} hover>
+                      <TableRow key={d.key} hover>
                         <TableCell>
-                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                            {name}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {code}
-                          </Typography>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                            <Box>
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                {name}
+                              </Typography>
+                              <Typography variant="caption" color="text.secondary">
+                                {code}
+                              </Typography>
+                            </Box>
+                            <SessionSegmentsBadge sessions={d.sessions} sessionCount={d.sessionCount} />
+                          </Box>
                         </TableCell>
                         <TableCell>{dept}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{s.attendanceDate}</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>{d.attendanceDate}</TableCell>
                         <TableCell>{checkInTime}</TableCell>
                         <TableCell sx={{ color: 'warning.dark', fontWeight: 600 }}>{checkOutTime}</TableCell>
                         <TableCell sx={{ fontWeight: 700 }}>{actualHours}h</TableCell>

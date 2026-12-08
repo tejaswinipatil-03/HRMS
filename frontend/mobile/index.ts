@@ -1,3 +1,4 @@
+import './src/tasks/backgroundLocationTask';
 import { registerRootComponent } from 'expo';
 
 import App from './App';

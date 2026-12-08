@@ -55,6 +55,8 @@ import {
   updateEmployeeRole,
 } from '../../../services/employeeService';
 import { updateAuthUserRoles } from '../../../api/authApi';
+import { fetchOffices } from '../../geofence/services/geofenceService';
+import { filterEmployeesForViewerScope, resolveHrAssignedOffices } from '../../../utils/officeJurisdiction';
 import type { EmployeeProfileResponse } from '../../../types/employee';
 import { EmployeeStatusBadge } from '../components/EmployeeStatusBadge';
 import { AccountStatusBadge } from '../components/AccountStatusBadge';
@@ -109,7 +111,7 @@ export default function EmployeeDetailsPage() {
 
   // Role change modal
   const [roleDialogOpen, setRoleDialogOpen] = useState(false);
-  const [selectedNewRole, setSelectedNewRole] = useState<'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN'>('EMPLOYEE');
+  const [selectedNewRole, setSelectedNewRole] = useState<'EMPLOYEE' | 'MANAGER' | 'HR_ADMIN' | 'SUPER_ADMIN'>('EMPLOYEE');
   const [roleSubmitting, setRoleSubmitting] = useState(false);
   const [resetCredsDialog, setResetCredsDialog] = useState<{
     open: boolean;
@@ -200,6 +202,19 @@ export default function EmployeeDetailsPage() {
     setError(null);
     try {
       const profile = await fetchEmployeeProfile(id);
+      if ((user?.appRole === 'HR' || user?.appRole === 'MANAGER') && profile?.employee) {
+        const allOffices = await fetchOffices({ summary: true }).catch(() => []);
+        const scope = await resolveHrAssignedOffices(user, allOffices as any);
+        if (scope.isScoped && filterEmployeesForViewerScope([profile.employee], scope).length === 0) {
+          setData(null);
+          setError(
+            user.appRole === 'MANAGER'
+              ? `Access restricted: this employee is not in your managed team (${scope.jurisdictionLabel}).`
+              : `Access restricted: this employee is outside your assigned office jurisdiction (${scope.jurisdictionLabel}).`,
+          );
+          return;
+        }
+      }
       setData(profile);
       empCodeRef.current = profile?.employee?.employeeCode;
       const code = profile?.employee?.employeeCode || id;
@@ -213,7 +228,7 @@ export default function EmployeeDetailsPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, loadAttendance]);
+  }, [id, loadAttendance, user]);
 
   const handleResend = async () => {
     if (!id) return;
@@ -412,7 +427,15 @@ export default function EmployeeDetailsPage() {
                 startIcon={<SupervisorAccountIcon />}
                 onClick={() => {
                   const currentRoleName = employee.role?.name?.toUpperCase() || (employee.isHr ? 'HR_ADMIN' : 'EMPLOYEE');
-                  setSelectedNewRole(currentRoleName.includes('SUPER') ? 'SUPER_ADMIN' : currentRoleName.includes('HR') ? 'HR_ADMIN' : 'EMPLOYEE');
+                  setSelectedNewRole(
+                    currentRoleName.includes('SUPER')
+                      ? 'SUPER_ADMIN'
+                      : currentRoleName.includes('HR')
+                      ? 'HR_ADMIN'
+                      : currentRoleName.includes('MANAGER')
+                      ? 'MANAGER'
+                      : 'EMPLOYEE',
+                  );
                   setRoleDialogOpen(true);
                 }}
               >
@@ -472,6 +495,14 @@ export default function EmployeeDetailsPage() {
             </Typography>
             <Typography component="div" variant="body2" color="text.secondary">
               Organization Role: <strong>{employee.role?.name}</strong>
+              {employee.manager && (
+                <>
+                  {' '}• Reporting Manager:{' '}
+                  <strong>
+                    {employee.manager.name} ({employee.manager.employeeCode})
+                  </strong>
+                </>
+              )}
               {(employee.assignedOffices || []).length > 0 ? (
                 <>
                   {' '}• Assigned Offices:
@@ -1059,6 +1090,12 @@ Login URL: ${window.location.origin}/login`;
                 <Box>
                   <Typography variant="body1" sx={{ fontWeight: 600 }}>EMPLOYEE</Typography>
                   <Typography variant="caption" color="text.secondary">Mobile App Attendance & Profile Only</Typography>
+                </Box>
+              </MenuItem>
+              <MenuItem value="MANAGER">
+                <Box>
+                  <Typography variant="body1" sx={{ fontWeight: 600 }}>MANAGER</Typography>
+                  <Typography variant="caption" color="text.secondary">Web Team Monitor & Approvals + Mobile App Access</Typography>
                 </Box>
               </MenuItem>
               <MenuItem value="HR_ADMIN">

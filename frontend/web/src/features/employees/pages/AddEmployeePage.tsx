@@ -47,6 +47,7 @@ import {
   createEmployee,
   fetchActiveDepartments,
   fetchEmployees,
+  fetchManagers,
   fetchRoles,
   resendCredentials,
 } from '../../../services/employeeService';
@@ -54,19 +55,23 @@ import { fetchOffices } from '../../geofence/services/geofenceService';
 import type { Office } from '../../geofence/types/geofence';
 import type { CreateEmployeePayload, Department, Employee, EmploymentType, Role } from '../../../types/employee';
 
-type FormRole = 'EMPLOYEE' | 'HR' | 'ADMIN';
+type FormRole = 'EMPLOYEE' | 'MANAGER' | 'HR' | 'ADMIN';
 
 export default function AddEmployeePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isSuperAdmin = Boolean(
     user?.roles?.includes('SUPER_ADMIN') ||
+    user?.roles?.includes('ADMIN') ||
     user?.email?.toLowerCase().includes('admin')
   );
 
   const [departments, setDepartments] = useState<Department[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [offices, setOffices] = useState<Office[]>([]);
+  const [managers, setManagers] = useState<Employee[]>([]);
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
+  const [selectedManagerId, setSelectedManagerId] = useState('');
   const [selectedOfficeIds, setSelectedOfficeIds] = useState<string[]>([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -83,6 +88,8 @@ export default function AddEmployeePage() {
   const [fullNameError, setFullNameError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [officeError, setOfficeError] = useState<string | null>(null);
+  const [departmentError, setDepartmentError] = useState<string | null>(null);
+  const [managerError, setManagerError] = useState<string | null>(null);
   const [existingEmails, setExistingEmails] = useState<Set<string>>(new Set());
 
   // Post-Creation State
@@ -95,15 +102,24 @@ export default function AddEmployeePage() {
     Promise.all([
       fetchActiveDepartments(),
       fetchRoles(),
-      fetchOffices(),
+      fetchOffices({ summary: true }),
+      fetchManagers().catch(() => [] as Employee[]),
       fetchEmployees({ all: true }).catch(() => ({ data: [] })),
       api.get<Array<{ email?: string; username?: string }>>('/auth/users').catch(() => ({ data: [] })),
     ])
-      .then(([deptsData, rolesData, officesData, empData, authRes]) => {
+      .then(([deptsData, rolesData, officesData, mgrsData, empData, authRes]) => {
         if (mounted) {
           setDepartments(deptsData);
           setRoles(rolesData);
           setOffices(officesData);
+          setManagers(Array.isArray(mgrsData) ? mgrsData : []);
+          const defaultNonHrDept =
+            deptsData.find((d) => d.status === 'ACTIVE' && d.code !== 'HR' && !d.name.toUpperCase().includes('HUMAN')) ||
+            deptsData.find((d) => d.status === 'ACTIVE') ||
+            deptsData[0];
+          if (defaultNonHrDept) {
+            setSelectedDepartmentId(defaultNonHrDept.id);
+          }
           if (officesData.length > 0) {
             const activeOffice = officesData.find((o) => o.isActive) || officesData[0];
             setSelectedOfficeIds([activeOffice.id]);
@@ -159,11 +175,25 @@ export default function AddEmployeePage() {
     return candidate;
   }, [fullName, employmentType, selectedRole, existingEmails]);
 
+  const departmentManagers = useMemo(() => {
+    if (!selectedDepartmentId) return managers;
+    const dept = departments.find((d) => d.id === selectedDepartmentId || d.code === selectedDepartmentId);
+    return managers.filter((m) => {
+      const mDeptId = (m.department?.id || m.department?.code || '').toLowerCase();
+      const targetIds = [selectedDepartmentId, dept?.id, dept?.code]
+        .filter(Boolean)
+        .map((x) => String(x).toLowerCase());
+      return targetIds.includes(mDeptId);
+    });
+  }, [managers, departments, selectedDepartmentId]);
+
   const validate = (): boolean => {
     let valid = true;
     setFullNameError(null);
     setEmailError(null);
     setOfficeError(null);
+    setDepartmentError(null);
+    setManagerError(null);
 
     const trimmedName = fullName.trim();
     if (!trimmedName) {
@@ -175,6 +205,16 @@ export default function AddEmployeePage() {
         setFullNameError('Please enter both first and last name (e.g. Rohit Verma)');
         valid = false;
       }
+    }
+
+    if ((selectedRole === 'EMPLOYEE' || selectedRole === 'MANAGER') && !selectedDepartmentId) {
+      setDepartmentError('Department assignment is required.');
+      valid = false;
+    }
+
+    if (selectedRole === 'EMPLOYEE' && departmentManagers.length > 0 && !selectedManagerId) {
+      setManagerError('Please assign a Manager from this department (one manager per employee).');
+      valid = false;
     }
 
     if (selectedOfficeIds.length === 0) {
@@ -210,25 +250,43 @@ export default function AddEmployeePage() {
       const firstName = parts[0];
       const lastName = parts.slice(1).join(' ') || 'Employee';
 
-      const hrRole = roles.find((r) => r.name.toUpperCase().includes('HR')) || roles[0];
-      const employeeRole = roles.find((r) => r.name.toUpperCase() === 'EMPLOYEE') || roles[0];
+      const hrRole =
+        roles.find((r) => r.name.toUpperCase() === 'HR_ADMIN' || r.name.toUpperCase() === 'HR') ||
+        roles.find((r) => r.name.toUpperCase().includes('HR')) ||
+        ({ id: 'role-hr-admin', name: 'HR_ADMIN' } as Role);
+      const managerRole =
+        roles.find((r) => r.name.toUpperCase() === 'MANAGER') ||
+        ({ id: 'role-manager', name: 'MANAGER' } as Role);
+      const employeeRole =
+        roles.find((r) => r.name.toUpperCase() === 'EMPLOYEE') ||
+        ({ id: 'role-employee', name: 'EMPLOYEE' } as Role);
       const adminRole =
+        roles.find((r) => r.name.toUpperCase() === 'SUPER_ADMIN') ||
+        roles.find((r) => r.name.toUpperCase() === 'ADMIN') ||
         roles.find((r) => {
           const nameUpper = r.name.toUpperCase();
-          return nameUpper.includes('SUPER') || nameUpper.includes('ADMIN');
-        }) || roles[0];
+          return nameUpper.includes('SUPER') || (nameUpper.includes('ADMIN') && !nameUpper.includes('HR'));
+        }) ||
+        ({ id: 'role-super-admin', name: 'SUPER_ADMIN' } as Role);
 
-      // Match department: prefer HR department if HR role
+      // Match department: use explicitly selected department (defaulting to HR dept for HR if unset)
       const hrDepartment =
         departments.find((d) => d.status === 'ACTIVE' && (d.code === 'HR' || d.name.toUpperCase().includes('HUMAN'))) ||
         departments.find((d) => d.status === 'ACTIVE') ||
         departments[0];
 
-      const defaultDepartment = departments.find((d) => d.status === 'ACTIVE') || departments[0];
+      const explicitDept = departments.find((d) => d.id === selectedDepartmentId || d.code === selectedDepartmentId);
+      const defaultDepartment = explicitDept || departments.find((d) => d.status === 'ACTIVE') || departments[0];
 
       const matchedRole =
-        selectedRole === 'ADMIN' ? adminRole : selectedRole === 'HR' ? hrRole : employeeRole;
-      const matchedDepartment = selectedRole === 'HR' ? hrDepartment : defaultDepartment;
+        selectedRole === 'ADMIN'
+          ? adminRole
+          : selectedRole === 'HR'
+          ? hrRole
+          : selectedRole === 'MANAGER'
+          ? managerRole
+          : employeeRole;
+      const matchedDepartment = selectedRole === 'HR' ? (explicitDept || hrDepartment) : defaultDepartment;
       const finalEmail = fallbackOfficialEmail;
 
       const uniqueSuffix = Math.floor(1000 + Math.random() * 9000);
@@ -238,6 +296,8 @@ export default function AddEmployeePage() {
           ? 'System Administrator'
           : selectedRole === 'HR'
           ? 'HR Specialist'
+          : selectedRole === 'MANAGER'
+          ? 'Department Manager'
           : employmentType === 'INTERN'
           ? 'Intern Trainee'
           : 'Associate';
@@ -257,8 +317,9 @@ export default function AddEmployeePage() {
         phone: '+91 90000 00000',
         dateOfJoining: new Date().toISOString().slice(0, 10),
         jobTitle,
-        departmentId: matchedDepartment.id,
+        departmentId: matchedDepartment?.id,
         roleId: matchedRole.id,
+        managerId: selectedRole === 'EMPLOYEE' && selectedManagerId ? selectedManagerId : undefined,
         provisionAccount: true,
         sendEmail: autoSendCredentials,
         officeLocationId: assignedOfficeId,
@@ -269,6 +330,9 @@ export default function AddEmployeePage() {
 
       const created = await createEmployee(payload);
       setCreatedEmployee(created);
+      if (selectedRole === 'MANAGER') {
+        setManagers((prev) => [...prev, created]);
+      }
       setExistingEmails((prev) => {
         const next = new Set(prev);
         if (created.email) next.add(created.email.trim().toLowerCase());
@@ -323,6 +387,9 @@ export default function AddEmployeePage() {
     setPersonalEmail('');
     setEmploymentType('EMPLOYEE');
     setSelectedRole('EMPLOYEE');
+    setSelectedManagerId('');
+    setDepartmentError(null);
+    setManagerError(null);
     setServerError(null);
     setOfficeError(null);
     if (offices.length > 0) {
@@ -481,6 +548,8 @@ export default function AddEmployeePage() {
                       ? 'Admin (Web Portal)'
                       : selectedRole === 'HR'
                       ? 'HR Admin (Web & Mobile App)'
+                      : selectedRole === 'MANAGER'
+                      ? 'Manager (Web Portal & Mobile App)'
                       : 'Employee (Mobile App Only)'
                   }
                   color={selectedRole === 'EMPLOYEE' ? 'primary' : 'secondary'}
@@ -669,14 +738,32 @@ export default function AddEmployeePage() {
                   labelId="role-select-label"
                   label="Access / Role"
                   value={selectedRole}
-                  onChange={(e) => setSelectedRole(e.target.value as FormRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as FormRole;
+                    setSelectedRole(nextRole);
+                    setManagerError(null);
+                    if (nextRole !== 'EMPLOYEE') setSelectedManagerId('');
+                    if (nextRole === 'HR') {
+                      const hrDept = departments.find((d) => d.code === 'HR' || d.name.toUpperCase().includes('HUMAN'));
+                      if (hrDept) setSelectedDepartmentId(hrDept.id);
+                    }
+                  }}
                 >
                   <MenuItem value="EMPLOYEE">
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                       <SmartphoneIcon color="primary" fontSize="small" />
                       <Box>
                         <Typography variant="body1" sx={{ fontWeight: 600 }}>EMPLOYEE</Typography>
-                        <Typography variant="caption" color="text.secondary">Mobile App Attendance & Profile Only</Typography>
+                        <Typography variant="caption" color="text.secondary">Mobile App Attendance, Leave & Self-Service</Typography>
+                      </Box>
+                    </Box>
+                  </MenuItem>
+                  <MenuItem value="MANAGER">
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                      <SupervisorAccountIcon color="info" fontSize="small" />
+                      <Box>
+                        <Typography variant="body1" sx={{ fontWeight: 600 }}>MANAGER</Typography>
+                        <Typography variant="caption" color="text.secondary">Department Manager — Web Team Monitor + Mobile App (Same Access)</Typography>
                       </Box>
                     </Box>
                   </MenuItem>
@@ -685,7 +772,7 @@ export default function AddEmployeePage() {
                       <SupervisorAccountIcon color="secondary" fontSize="small" />
                       <Box>
                         <Typography variant="body1" sx={{ fontWeight: 600 }}>HR</Typography>
-                        <Typography variant="caption" color="text.secondary">Web Management Portal + Mobile Attendance (Single Account)</Typography>
+                        <Typography variant="caption" color="text.secondary">Web Management Portal + Mobile Attendance (Office Scoped)</Typography>
                       </Box>
                     </Box>
                   </MenuItem>
@@ -703,12 +790,73 @@ export default function AddEmployeePage() {
                 </Select>
                 <FormHelperText>
                   {selectedRole === 'HR'
-                    ? '👥 HR Role: Creates a unified account with access to both the Web Management Portal and Mobile App.'
+                    ? '👥 HR Role: Unified account with office-scoped Web Management Portal + Mobile App access.'
+                    : selectedRole === 'MANAGER'
+                    ? '🧑‍💼 Manager Role: Assigned to a department; manages direct reports on Web and uses Mobile App for self-service.'
                     : selectedRole === 'EMPLOYEE'
                     ? '📱 Standard employees sign in via the Momo HRMS Mobile App.'
-                    : '💻 Administrative roles have access to the Momo HRMS Web Management Portal (Restricted to Super Admin creators).'}
+                    : '💻 Administrative roles have full access to the Momo HRMS Web Management Portal (Super Admin only).'}
                 </FormHelperText>
               </FormControl>
+
+              {/* Field 3B: Department Selection (Required for Employee & Manager) */}
+              <FormControl fullWidth required={selectedRole === 'EMPLOYEE' || selectedRole === 'MANAGER'} error={Boolean(departmentError)} disabled={submitting}>
+                <InputLabel id="dept-create-label">Assigned Department *</InputLabel>
+                <Select
+                  labelId="dept-create-label"
+                  label="Assigned Department *"
+                  value={selectedDepartmentId}
+                  onChange={(e) => {
+                    setSelectedDepartmentId(e.target.value);
+                    setSelectedManagerId('');
+                    if (departmentError) setDepartmentError(null);
+                    if (managerError) setManagerError(null);
+                  }}
+                >
+                  {departments.map((dept) => (
+                    <MenuItem key={dept.id} value={dept.id}>
+                      {dept.name} ({dept.code})
+                    </MenuItem>
+                  ))}
+                </Select>
+                <FormHelperText error={Boolean(departmentError)}>
+                  {departmentError ||
+                    (selectedRole === 'MANAGER'
+                      ? 'Multiple Managers can be assigned to the same department.'
+                      : 'Every employee must belong to an organization department.')}
+                </FormHelperText>
+              </FormControl>
+
+              {/* Field 3C: Single Assigned Manager (for Employees) */}
+              {selectedRole === 'EMPLOYEE' && (
+                departmentManagers.length === 0 ? (
+                  <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                    No active <strong>Manager</strong> is currently assigned to this department. Create a Manager first or continue to assign one later from Edit Employee.
+                  </Alert>
+                ) : (
+                  <FormControl fullWidth required error={Boolean(managerError)} disabled={submitting}>
+                    <InputLabel id="manager-create-label">Assigned Manager (One per Employee) *</InputLabel>
+                    <Select
+                      labelId="manager-create-label"
+                      label="Assigned Manager (One per Employee) *"
+                      value={selectedManagerId}
+                      onChange={(e) => {
+                        setSelectedManagerId(e.target.value);
+                        if (managerError) setManagerError(null);
+                      }}
+                    >
+                      {departmentManagers.map((mgr) => (
+                        <MenuItem key={mgr.id} value={mgr.employeeCode || mgr.id}>
+                          {mgr.firstName} {mgr.lastName} ({mgr.employeeCode}){mgr.officeLocationName ? ` — ${mgr.officeLocationName}` : ''}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                    <FormHelperText error={Boolean(managerError)}>
+                      {managerError || 'Only one Manager may be assigned per employee. Requests from this employee route to this Manager + Location HR.'}
+                    </FormHelperText>
+                  </FormControl>
+                )
+              )}
 
               {/* Field 4: Office Location & Geofence Assignment (Multiple Locations Support) */}
               {selectedRole === 'HR' && (

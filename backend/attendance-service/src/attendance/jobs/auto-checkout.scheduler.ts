@@ -35,9 +35,26 @@ export class AutoCheckoutScheduler {
     this.schedulerRegistry.addCronJob('auto-checkout-sweep', job as any);
     job.start();
     this.logger.log(`Auto-checkout scheduler started (cron="${cron}", batchSize=${batchSize})`);
+
+    const heartbeatTimeoutSeconds = Number(process.env.HEARTBEAT_TIMEOUT_SECONDS ?? 180) || 180;
+
+    // Run heartbeat watchdog every 30s to pause WORKING sessions that stopped sending location
+    const watchdogJob = new CronJob('*/30 * * * * *', () => {
+      this.runHeartbeatWatchdog(batchSize, heartbeatTimeoutSeconds).catch((error) => {
+        this.logger.error(`Heartbeat watchdog sweep crashed: ${(error as Error).message}`);
+      });
+    });
+
+    this.schedulerRegistry.addCronJob('heartbeat-watchdog-sweep', watchdogJob as any);
+    watchdogJob.start();
+    this.logger.log(`Heartbeat watchdog scheduler started (cron="*/30 * * * * *", timeout=${heartbeatTimeoutSeconds}s)`);
   }
 
   private async runSweep(batchSize: number): Promise<void> {
     await this.attendanceService.runAutoCheckoutSweep(batchSize, new Date());
+  }
+
+  private async runHeartbeatWatchdog(batchSize: number, timeoutSeconds: number): Promise<void> {
+    await this.attendanceService.runHeartbeatWatchdogSweep(batchSize, new Date(), timeoutSeconds);
   }
 }

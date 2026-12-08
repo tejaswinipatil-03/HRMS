@@ -28,6 +28,7 @@ import type { AttendanceSession } from '../types/attendance';
 import type { Employee } from '../../../types/employee';
 import type { Office } from '../../geofence/types/geofence';
 import { downloadCsv } from '../utils/csvExport';
+import { aggregateSessionsByEmployeeDay } from '../utils/sessionAggregation';
 
 interface LocationActivityReportProps {
   open: boolean;
@@ -127,16 +128,18 @@ export function LocationActivityReport({
       processedKeys.add(key);
       const entry = groups.get(key) || groups.get(off.id) || groups.get(off.code) || { sessions: [], employees: new Set() };
       const sessList = entry.sessions;
+      const dailyList = aggregateSessionsByEmployeeDay(sessList, employees);
       const totalSess = sessList.length;
-      const onTime = sessList.filter((s) => s.checkInStatus === 'ON_TIME' || s.checkInStatus === 'GRACE_PERIOD').length;
-      const late = sessList.filter((s) => s.checkInStatus === 'LATE').length;
+      const totalDays = dailyList.length;
+      const onTime = dailyList.filter((d) => d.firstCheckInStatus === 'ON_TIME' || d.firstCheckInStatus === 'GRACE_PERIOD').length;
+      const late = dailyList.filter((d) => d.firstCheckInStatus === 'LATE').length;
       const autoOut = sessList.filter(
         (s) => s.checkoutType === 'AUTO_CHECKOUT' || s.checkoutReason === 'GEOFENCE_TIMEOUT' || s.status === 'AUTO_CHECKED_OUT',
       ).length;
       const totalSec = sessList.reduce((acc, s) => acc + (s.totalWorkingSeconds || 0), 0);
       const totalHours = Math.round((totalSec / 3600) * 10) / 10;
-      const avgShift = totalSess > 0 ? Math.round((totalHours / totalSess) * 10) / 10 : 0;
-      const rate = totalSess > 0 ? Math.round((onTime / totalSess) * 100) : 100;
+      const avgShift = totalDays > 0 ? Math.round((totalHours / totalDays) * 10) / 10 : 0;
+      const rate = totalDays > 0 ? Math.round((onTime / totalDays) * 100) : 100;
 
       list.push({
         officeId: off.id,
@@ -160,16 +163,18 @@ export function LocationActivityReport({
         const off = officeMap.get(key);
         const name = off?.name || (key === 'UNASSIGNED' ? 'General / Remote' : key);
         const sessList = entry.sessions;
+        const dailyList = aggregateSessionsByEmployeeDay(sessList, employees);
         const totalSess = sessList.length;
-        const onTime = sessList.filter((s) => s.checkInStatus === 'ON_TIME' || s.checkInStatus === 'GRACE_PERIOD').length;
-        const late = sessList.filter((s) => s.checkInStatus === 'LATE').length;
+        const totalDays = dailyList.length;
+        const onTime = dailyList.filter((d) => d.firstCheckInStatus === 'ON_TIME' || d.firstCheckInStatus === 'GRACE_PERIOD').length;
+        const late = dailyList.filter((d) => d.firstCheckInStatus === 'LATE').length;
         const autoOut = sessList.filter(
           (s) => s.checkoutType === 'AUTO_CHECKOUT' || s.checkoutReason === 'GEOFENCE_TIMEOUT',
         ).length;
         const totalSec = sessList.reduce((acc, s) => acc + (s.totalWorkingSeconds || 0), 0);
         const totalHours = Math.round((totalSec / 3600) * 10) / 10;
-        const avgShift = totalSess > 0 ? Math.round((totalHours / totalSess) * 10) / 10 : 0;
-        const rate = totalSess > 0 ? Math.round((onTime / totalSess) * 100) : 100;
+        const avgShift = totalDays > 0 ? Math.round((totalHours / totalDays) * 10) / 10 : 0;
+        const rate = totalDays > 0 ? Math.round((onTime / totalDays) * 100) : 100;
 
         list.push({
           officeId: key,
@@ -252,7 +257,7 @@ export function LocationActivityReport({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         {/* Controls */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>

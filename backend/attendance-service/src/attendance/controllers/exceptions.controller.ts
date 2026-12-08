@@ -29,7 +29,11 @@ export class ExceptionsController {
     @Body() dto: ApproveExceptionDto,
   ) {
     const approverUserId = auth?.userId || auth?.employeeId || 'HR_ADMIN';
-    return this.exceptionsService.approveException(id, approverUserId, dto);
+    return this.exceptionsService.approveException(id, approverUserId, dto, {
+      userId: auth?.userId,
+      employeeId: auth?.employeeId,
+      roles: auth?.roles,
+    });
   }
 
   @Delete(':id')

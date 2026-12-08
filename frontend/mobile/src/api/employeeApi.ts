@@ -38,6 +38,13 @@ export interface EmployeeProfile {
     id: string;
     name: string;
   } | null;
+  managerId?: string | null;
+  manager?: {
+    id: string;
+    employeeCode?: string;
+    name: string;
+    email: string;
+  } | null;
   officeLocationId?: string | null;
   officeLocationName?: string | null;
   officeLocationNames?: string[];
@@ -109,20 +116,60 @@ export interface HrStaffMember {
   name: string;
   email: string;
   role?: string;
+  officeIds?: string[];
 }
 
-export async function getHrStaff(): Promise<HrStaffMember[]> {
+export interface HierarchyApprovers {
+  employeeId: string;
+  role: string;
+  department?: { id: string; code: string; name: string } | null;
+  officeIds: string[];
+  manager?: {
+    id: string;
+    employeeCode?: string;
+    name: string;
+    email: string;
+  } | null;
+  locationHrs: HrStaffMember[];
+  admins: HrStaffMember[];
+}
+
+export async function getHierarchyApprovers(employeeId: string): Promise<HierarchyApprovers | null> {
+  if (!employeeId) return null;
+  try {
+    const { data } = await employeeClient.get<any>(`/employees/${encodeURIComponent(employeeId)}/approvers`);
+    return (data?.data ?? data ?? null) as HierarchyApprovers | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches real HR & Admin accounts from the backend database.
+ * Optionally filters HR staff to match the employee's assigned officeIds (Admins remain available).
+ */
+export async function getHrStaff(employeeOfficeIds?: string[]): Promise<HrStaffMember[]> {
   try {
     const { data } = await employeeClient.get<any>('/employees/hr-staff');
-    const list = data?.data ?? data;
-    if (Array.isArray(list) && list.length > 0) return list;
+    const list: HrStaffMember[] = Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data)
+      ? data
+      : [];
+
+    if (!employeeOfficeIds || employeeOfficeIds.length === 0) {
+      return list;
+    }
+
+    const empSet = new Set(employeeOfficeIds.map((id) => id.trim().toLowerCase()).filter(Boolean));
+    return list.filter((member) => {
+      const roleUpper = (member.role || '').toUpperCase();
+      if (roleUpper === 'ADMIN' || roleUpper === 'SUPER_ADMIN') return true;
+      if (!member.officeIds || member.officeIds.length === 0) return true;
+      return member.officeIds.some((oid) => empSet.has(oid.trim().toLowerCase()));
+    });
   } catch {
-    // Fallback to active HR accounts
+    return [];
   }
-  return [
-    { id: '1', name: 'Priya Patil', email: 'priya.patil@company.com', role: 'HR_ADMIN' },
-    { id: '2', name: 'Tejaswini Patil (HR)', email: 'tejaswini.patil.hr@company.com', role: 'HR_ADMIN' },
-    { id: '3', name: 'Admin', email: 'admin@company.com', role: 'HR_ADMIN' },
-  ];
 }
 

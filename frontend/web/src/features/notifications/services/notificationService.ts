@@ -130,10 +130,14 @@ export function createNotificationEventSource(
   onNotification: (notification: AppNotification) => void,
   onError?: (error: Event) => void,
   email?: string,
+  role?: string,
 ): EventSource {
   let sseUrl = `${NOTIFICATION_API_URL}/stream?recipientId=${encodeURIComponent(recipientId)}`;
   if (email) {
     sseUrl += `&email=${encodeURIComponent(email)}`;
+  }
+  if (role) {
+    sseUrl += `&role=${encodeURIComponent(role)}`;
   }
   const eventSource = new EventSource(sseUrl);
 

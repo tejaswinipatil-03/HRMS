@@ -26,7 +26,7 @@ export class EmployeeService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailService: EmailService,
-  ) {}
+  ) { }
 
   async onModuleInit() {
     await this.refreshOfficesCache();
@@ -92,6 +92,183 @@ export class EmployeeService implements OnModuleInit {
     return found || null;
   }
 
+  private resolveCanonicalRole(roleInput?: string, jobTitle?: string): 'SUPER_ADMIN' | 'HR_ADMIN' | 'MANAGER' | 'EMPLOYEE' {
+    const norm = (roleInput || '').trim().toUpperCase();
+    const titleNorm = (jobTitle || '').trim().toUpperCase();
+    if (norm.includes('SUPER') || norm === 'ADMIN' || (norm.includes('ADMIN') && !norm.includes('HR'))) {
+      return 'SUPER_ADMIN';
+    }
+    if (norm.includes('HR') || titleNorm.includes('HR')) return 'HR_ADMIN';
+    if (norm.includes('MANAGER') || (titleNorm.includes('MANAGER') && !titleNorm.includes('HR'))) {
+      return 'MANAGER';
+    }
+    return 'EMPLOYEE';
+  }
+
+  /**
+   * Resolves departmentId (ID, code, or name -> database UUID) before looking up or creating
+   * a designation so newly created designations always reference a valid departments.id FK.
+   */
+  private async resolveDepartmentAndDesignation(
+    db: PrismaService | Prisma.TransactionClient,
+    params: {
+      departmentId?: string | null;
+      designationId?: string | null;
+      jobTitle?: string | null;
+      fallbackDepartmentId?: string | null;
+    },
+  ): Promise<{
+    resolvedDepartmentId: string | null | undefined;
+    resolvedDesignationId: string | null | undefined;
+  }> {
+    let resolvedDepartmentId: string | null | undefined = undefined;
+    if (params.departmentId !== undefined) {
+      if (params.departmentId && params.departmentId.trim()) {
+        const dVal = params.departmentId.trim();
+        const dept = await db.department.findFirst({
+          where: { OR: [{ id: dVal }, { code: dVal }, { name: dVal }] },
+        });
+        resolvedDepartmentId = dept ? dept.id : null;
+      } else {
+        resolvedDepartmentId = null;
+      }
+    }
+
+    const designationDeptId =
+      resolvedDepartmentId !== undefined
+        ? resolvedDepartmentId
+        : (params.fallbackDepartmentId ?? null);
+
+    let resolvedDesignationId: string | null | undefined = undefined;
+    let desigCandidate = params.designationId?.trim() || undefined;
+
+    if (!desigCandidate && params.jobTitle && params.jobTitle.trim()) {
+      const title = params.jobTitle.trim();
+      const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
+      const existing = await db.designation.findFirst({
+        where: { OR: [{ title }, { code }] },
+      });
+      if (existing) {
+        desigCandidate = existing.id;
+      } else {
+        const created = await db.designation.create({
+          data: {
+            code: code || `DESIG_${Date.now()}`,
+            title,
+            departmentId: designationDeptId,
+          },
+        });
+        desigCandidate = created.id;
+      }
+    }
+
+    if (params.designationId !== undefined || desigCandidate !== undefined) {
+      if (desigCandidate) {
+        const desig = await db.designation.findFirst({
+          where: { OR: [{ id: desigCandidate }, { code: desigCandidate }, { title: desigCandidate }] },
+        });
+        resolvedDesignationId = desig ? desig.id : null;
+      } else {
+        resolvedDesignationId = null;
+      }
+    }
+
+    return { resolvedDepartmentId, resolvedDesignationId };
+  }
+
+  private async ensureAuthRoleId(roleName: string): Promise<string | null> {
+    try {
+      const roles: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
+        'SELECT id FROM auth_service.roles WHERE name = ? LIMIT 1',
+        roleName,
+      );
+      if (roles && roles.length > 0) {
+        return roles[0].id;
+      }
+      if (roleName === 'MANAGER') {
+        const newRoleId = crypto.randomUUID();
+        await this.prisma.$executeRawUnsafe(
+          'INSERT IGNORE INTO auth_service.roles (id, name, description, created_at, updated_at) VALUES (?, ?, ?, NOW(), NOW())',
+          newRoleId,
+          'MANAGER',
+          'Department Manager with direct-report oversight and request approvals',
+        );
+        const created: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
+          'SELECT id FROM auth_service.roles WHERE name = ? LIMIT 1',
+          'MANAGER',
+        );
+        return created?.[0]?.id ?? null;
+      }
+    } catch {
+      // Non-fatal if auth_service schema unavailable
+    }
+    return null;
+  }
+
+  private async resolveValidatedManagerId(
+    db: PrismaService | Prisma.TransactionClient,
+    rawManagerId?: string | null,
+    selfEmployeeId?: string,
+    targetRoleName?: string,
+  ): Promise<string | null | undefined> {
+    if (rawManagerId === undefined) return undefined;
+    const clean = rawManagerId === null ? '' : rawManagerId.trim();
+    if (!clean) return null;
+
+    if (targetRoleName && targetRoleName !== 'EMPLOYEE') {
+      throw new AppException(
+        ErrorCodes.VALIDATION_FAILED,
+        'Only employees with the EMPLOYEE role can have an assigned reporting manager',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const mgr = await db.employee.findFirst({
+      where: {
+        OR: [{ id: clean }, { employeeCode: clean }],
+        employmentStatus: { not: EmploymentStatus.TERMINATED },
+      },
+      select: { id: true, employeeCode: true, email: true, departmentId: true },
+    });
+    if (!mgr) {
+      throw new AppException(
+        ErrorCodes.EMPLOYEE_NOT_FOUND,
+        `Assigned manager "${clean}" was not found or is inactive`,
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    if (selfEmployeeId && mgr.id === selfEmployeeId) {
+      throw new AppException(
+        ErrorCodes.VALIDATION_FAILED,
+        'An employee cannot be assigned as their own manager',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    try {
+      const mgrRoles = await this.prisma.$queryRawUnsafe<Array<{ name: string }>>(
+        `SELECT r.name
+         FROM auth_service.users u
+         JOIN auth_service.user_roles ur ON ur.user_id = u.id
+         JOIN auth_service.roles r ON r.id = ur.role_id
+         WHERE LOWER(u.email) = ? OR LOWER(u.username) = ?`,
+        mgr.email.trim().toLowerCase(),
+        mgr.employeeCode.toLowerCase(),
+      );
+      if (mgrRoles.length > 0 && !mgrRoles.some((r) => String(r.name).toUpperCase().includes('MANAGER'))) {
+        throw new AppException(
+          ErrorCodes.VALIDATION_FAILED,
+          'Assigned reporting manager must hold the MANAGER role',
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+    } catch (err) {
+      if (err instanceof AppException) throw err;
+    }
+
+    return mgr.id;
+  }
+
   /**
    * Register a new employee profile.
    */
@@ -140,47 +317,19 @@ export class EmployeeService implements OnModuleInit {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
-      // 1. Resolve department FIRST (accepts UUID, code, or name)
-      let resolvedDepartmentId: string | null = null;
-      if (dto.departmentId && dto.departmentId.trim()) {
-        const dVal = dto.departmentId.trim();
-        const dept = await tx.department.findFirst({
-          where: { OR: [{ id: dVal }, { code: dVal }, { name: dVal }] },
-        });
-        resolvedDepartmentId = dept ? dept.id : null;
-      }
+      const targetRoleName = this.resolveCanonicalRole(dto.roleId, dto.jobTitle);
+      const resolvedManagerId = await this.resolveValidatedManagerId(
+        tx,
+        dto.managerId,
+        undefined,
+        targetRoleName,
+      );
 
-      // 2. Find/create designation using the RESOLVED department UUID
-      let designationId = dto.designationId?.trim() || null;
-      if (!designationId && dto.jobTitle && dto.jobTitle.trim()) {
-        const title = dto.jobTitle.trim();
-        const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
-        const existing = await tx.designation.findFirst({
-          where: { OR: [{ title }, { code }] },
-        });
-        if (existing) {
-          designationId = existing.id;
-        } else {
-          const created = await tx.designation.create({
-            data: {
-              code: code || ('DESIG_' + Date.now()),
-              title,
-              departmentId: resolvedDepartmentId,
-            },
-          });
-          designationId = created.id;
-        }
-      }
-
-      // 3. Resolve designation
-      let resolvedDesignationId: string | null = null;
-      const desigCandidate = designationId?.trim();
-      if (desigCandidate) {
-        const desig = await tx.designation.findFirst({
-          where: { OR: [{ id: desigCandidate }, { code: desigCandidate }, { title: desigCandidate }] },
-        });
-        resolvedDesignationId = desig ? desig.id : null;
-      }
+      const { resolvedDepartmentId, resolvedDesignationId } = await this.resolveDepartmentAndDesignation(tx, {
+        departmentId: dto.departmentId ?? null,
+        designationId: dto.designationId ?? null,
+        jobTitle: dto.jobTitle ?? null,
+      });
 
 
       const employee = await tx.employee.create({
@@ -197,8 +346,9 @@ export class EmployeeService implements OnModuleInit {
           gender: dto.gender || null,
           address: dto.address || null,
           dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : null,
-          departmentId: resolvedDepartmentId,
-          designationId: resolvedDesignationId,
+          departmentId: resolvedDepartmentId ?? null,
+          designationId: resolvedDesignationId ?? null,
+          managerId: resolvedManagerId ?? null,
           employmentStatus: dto.employmentStatus ?? EmploymentStatus.ACTIVE,
           dateOfJoining: dto.dateOfJoining ? new Date(dto.dateOfJoining) : new Date(),
         },
@@ -262,10 +412,11 @@ export class EmployeeService implements OnModuleInit {
         include: {
           department: true,
           designation: true,
+          manager: { select: { id: true, employeeCode: true, firstName: true, lastName: true, email: true, departmentId: true } },
           assignments: { where: { isActive: true } },
         },
       });
-      return this.formatEmployee(created);
+      return this.formatEmployee(created, { id: targetRoleName, name: targetRoleName });
     });
 
     // Always generate strong temporary credentials and provision user in auth_service
@@ -277,16 +428,7 @@ export class EmployeeService implements OnModuleInit {
     );
 
     // Determine primary role to sync to auth-service
-    const isHr = Boolean(dto.roleId?.includes('HR') || dto.jobTitle?.toUpperCase().includes('HR'));
-    const isSuperAdmin = Boolean(dto.roleId?.includes('SUPER'));
-    const normRole = (dto.roleId || '').toUpperCase();
-    const targetRole = isSuperAdmin
-      ? 'SUPER_ADMIN'
-      : isHr
-      ? 'HR_ADMIN'
-      : normRole.includes('EMPLOYEE')
-      ? 'EMPLOYEE'
-      : (dto.roleId || 'EMPLOYEE');
+    const targetRole = this.resolveCanonicalRole(dto.roleId, dto.jobTitle);
 
     // Automatically sync/provision single credentials to auth-service so login immediately works
     let authUserId: string | null = null;
@@ -388,7 +530,6 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
-    
     if (dto.officeIds !== undefined || dto.officeLocationId !== undefined || dto.primaryOfficeId !== undefined) {
       await this.ensureOfficesCache();
       const primaryOffice = dto.primaryOfficeId?.trim() || dto.officeLocationId?.trim();
@@ -451,49 +592,27 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
-    // 1. Resolve department FIRST (UUID, code, or name)
-    let resolvedDepartmentId: string | null | undefined = undefined;
-    if (dto.departmentId !== undefined) {
-      const deptInput = dto.departmentId?.trim();
-      if (deptInput) {
-        const dept = await this.prisma.department.findFirst({
-          where: { OR: [{ id: deptInput }, { code: deptInput }, { name: deptInput }] },
-        });
-        resolvedDepartmentId = dept ? dept.id : null;
-      } else {
-        resolvedDepartmentId = null;
-      }
+    // Resolve departmentId and designationId (supporting database UUID, code, or name/title)
+    const { resolvedDepartmentId, resolvedDesignationId } = await this.resolveDepartmentAndDesignation(this.prisma, {
+      departmentId: dto.departmentId,
+      designationId: dto.designationId,
+      jobTitle: dto.jobTitle,
+      fallbackDepartmentId: employee.departmentId,
+    });
+
+    let resolvedManagerId: string | null | undefined = undefined;
+    if (dto.managerId !== undefined) {
+      const targetRoleForMgr = dto.roleId ? this.resolveCanonicalRole(dto.roleId, dto.jobTitle) : undefined;
+      resolvedManagerId = await this.resolveValidatedManagerId(
+        this.prisma,
+        dto.managerId,
+        employee.id,
+        targetRoleForMgr,
+      );
     }
 
-    // 2. Resolve designation, or create it using the resolved department UUID
-    let resolvedDesignationId: string | null | undefined = undefined;
-    const desigInput = dto.designationId?.trim();
-    if (desigInput) {
-      const desig = await this.prisma.designation.findFirst({
-        where: { OR: [{ id: desigInput }, { code: desigInput }, { title: desigInput }] },
-      });
-      resolvedDesignationId = desig ? desig.id : null;
-    } else if (dto.jobTitle?.trim()) {
-      const title = dto.jobTitle.trim();
-      const code = title.toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 32);
-      const existing = await this.prisma.designation.findFirst({
-        where: { OR: [{ title }, { code }] },
-      });
-      if (existing) {
-        resolvedDesignationId = existing.id;
-      } else {
-        const created = await this.prisma.designation.create({
-          data: {
-            code: code || 'DESIG_' + Date.now(),
-            title,
-            departmentId: resolvedDepartmentId ?? employee.departmentId ?? null,
-          },
-        });
-        resolvedDesignationId = created.id;
-      }
-    } else if (dto.designationId !== undefined) {
-      resolvedDesignationId = null; // explicitly cleared
-    }
+    const clearManagerOnPromotion =
+      dto.roleId !== undefined && this.resolveCanonicalRole(dto.roleId, dto.jobTitle) !== 'EMPLOYEE';
 
     
 
@@ -518,6 +637,11 @@ export class EmployeeService implements OnModuleInit {
         isOnboarded: dto.isOnboarded !== undefined ? dto.isOnboarded : undefined,
         departmentId: resolvedDepartmentId !== undefined ? resolvedDepartmentId : undefined,
         designationId: resolvedDesignationId !== undefined ? resolvedDesignationId : undefined,
+        managerId: clearManagerOnPromotion
+          ? null
+          : resolvedManagerId !== undefined
+          ? resolvedManagerId
+          : undefined,
         employmentStatus: dto.employmentStatus !== undefined ? dto.employmentStatus : undefined,
         dateOfJoining: dto.dateOfJoining ? new Date(dto.dateOfJoining) : undefined,
         userId: dto.userId !== undefined ? dto.userId : undefined,
@@ -525,6 +649,7 @@ export class EmployeeService implements OnModuleInit {
       include: {
         department: true,
         designation: true,
+        manager: { select: { id: true, employeeCode: true, firstName: true, lastName: true, email: true, departmentId: true } },
         assignments: { where: { isActive: true } },
       },
     });
@@ -694,6 +819,11 @@ export class EmployeeService implements OnModuleInit {
         some: { officeId: query.officeId, isActive: true },
       };
     }
+    if (query.managerId) {
+      where.manager = {
+        OR: [{ id: query.managerId }, { employeeCode: query.managerId }],
+      };
+    }
     if (query.search) {
       where.AND = [
         {
@@ -713,6 +843,7 @@ export class EmployeeService implements OnModuleInit {
         include: {
           department: true,
           designation: true,
+          manager: { select: { id: true, employeeCode: true, firstName: true, lastName: true, email: true, departmentId: true } },
           assignments: { where: { isActive: true } },
         },
         orderBy: { employeeCode: 'asc' },
@@ -744,12 +875,23 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
+    let formattedItems = items.map((e) =>
+      this.formatEmployeeSummary(e, roleMap.get(e.email?.trim().toLowerCase())),
+    );
+    if (query.role) {
+      const targetRole = this.resolveCanonicalRole(query.role);
+      formattedItems = formattedItems.filter(
+        (item: any) => item.role?.name?.toUpperCase() === targetRole,
+      );
+    }
+    const effectiveTotal = query.role ? formattedItems.length : total;
+
     return {
-      items: items.map((e) => this.formatEmployeeSummary(e, roleMap.get(e.email?.trim().toLowerCase()))),
+      items: formattedItems,
       page: isAll ? 1 : page,
-      limit: isAll ? total : limit,
-      total,
-      totalPages: isAll ? 1 : Math.ceil(total / limit),
+      limit: isAll ? effectiveTotal : limit,
+      total: effectiveTotal,
+      totalPages: isAll ? 1 : Math.ceil(effectiveTotal / limit),
     };
   }
 
@@ -781,6 +923,7 @@ export class EmployeeService implements OnModuleInit {
       include: {
         department: true,
         designation: true,
+        manager: { select: { id: true, employeeCode: true, firstName: true, lastName: true, email: true, departmentId: true } },
         assignments: { where: { isActive: true } },
       },
     });
@@ -853,10 +996,15 @@ export class EmployeeService implements OnModuleInit {
     if (!employee) {
       throw new AppException(ErrorCodes.EMPLOYEE_NOT_FOUND, 'Employee not found', HttpStatus.NOT_FOUND);
     }
-    const normalizedStatus =
-      status === 'INACTIVE' || status === 'TERMINATED' || status === 'DEACTIVATED'
-        ? EmploymentStatus.TERMINATED
-        : EmploymentStatus.ACTIVE;
+    const rawStatus = String(status || '').trim().toUpperCase();
+    let normalizedStatus: EmploymentStatus = EmploymentStatus.ACTIVE;
+    if (rawStatus === 'INACTIVE' || rawStatus === 'TERMINATED' || rawStatus === 'DEACTIVATED') {
+      normalizedStatus = EmploymentStatus.TERMINATED;
+    } else if (rawStatus === 'ON_LEAVE') {
+      normalizedStatus = EmploymentStatus.ON_LEAVE;
+    } else if (rawStatus === 'PROBATION') {
+      normalizedStatus = EmploymentStatus.PROBATION;
+    }
 
     const updated = await this.prisma.employee.update({
       where: { id: employee.id },
@@ -868,7 +1016,8 @@ export class EmployeeService implements OnModuleInit {
       },
     });
 
-    const isActiveInt = normalizedStatus === EmploymentStatus.ACTIVE ? 1 : 0;
+    // Keep auth login enabled while ON_LEAVE or PROBATION; only deactivate auth on TERMINATED
+    const isActiveInt = normalizedStatus === EmploymentStatus.TERMINATED ? 0 : 1;
     try {
       await this.prisma.$executeRawUnsafe(
         'UPDATE auth_service.users SET is_active = ?, updated_at = NOW() WHERE id = ? OR email = ? OR username = ?',
@@ -902,12 +1051,7 @@ export class EmployeeService implements OnModuleInit {
       throw new AppException(ErrorCodes.EMPLOYEE_NOT_FOUND, 'Employee not found', HttpStatus.NOT_FOUND);
     }
 
-    const norm = (newRoleName || '').trim().toUpperCase();
-    const targetRoleName = norm.includes('SUPER')
-      ? 'SUPER_ADMIN'
-      : (norm.includes('HR') || norm.includes('ADMIN'))
-      ? 'HR_ADMIN'
-      : 'EMPLOYEE';
+    const targetRoleName = this.resolveCanonicalRole(newRoleName);
 
     if (callerRoles.length > 0) {
       const isCallerSuperAdmin = callerRoles.includes('SUPER_ADMIN');
@@ -938,14 +1082,17 @@ export class EmployeeService implements OnModuleInit {
       }
     }
 
+    if (targetRoleName !== 'EMPLOYEE' && employee.managerId) {
+      await this.prisma.employee.update({
+        where: { id: employee.id },
+        data: { managerId: null },
+      });
+    }
+
     // Sync to auth_service
     try {
-      const roles: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
-        'SELECT id FROM auth_service.roles WHERE name = ? LIMIT 1',
-        targetRoleName,
-      );
-      if (roles && roles.length > 0) {
-        const targetRoleId = roles[0].id;
+      const targetRoleId = await this.ensureAuthRoleId(targetRoleName);
+      if (targetRoleId) {
         const users: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
           'SELECT id FROM auth_service.users WHERE email = ? OR username = ? OR id = ? LIMIT 1',
           employee.email.trim().toLowerCase(),
@@ -1105,15 +1252,8 @@ export class EmployeeService implements OnModuleInit {
         username,
       );
 
-      const isSuper = role.includes('SUPER');
-      const isHr = role.includes('HR');
-      const isAdmin = role.includes('ADMIN');
-      const roleName = isSuper ? 'SUPER_ADMIN' : (isHr || isAdmin) ? 'HR_ADMIN' : 'EMPLOYEE';
-      const roles: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
-        'SELECT id FROM auth_service.roles WHERE name = ? LIMIT 1',
-        roleName,
-      );
-      const roleId = roles && roles.length > 0 ? roles[0].id : null;
+      const roleName = this.resolveCanonicalRole(role);
+      const roleId = await this.ensureAuthRoleId(roleName);
 
       if (existingUsers && existingUsers.length > 0) {
         const userId = existingUsers[0].id;
@@ -1214,8 +1354,8 @@ export class EmployeeService implements OnModuleInit {
     if (!emp) return emp;
     const activeAssignments = (emp.assignments || []).filter((a: any) => a.isActive);
     const primaryAssignment = activeAssignments.find((a: any) => a.isPrimary) ||
-                              activeAssignments[0] ||
-                              emp.assignments?.[0];
+      activeAssignments[0] ||
+      emp.assignments?.[0];
     const rawOfficeId = primaryAssignment?.officeId || null;
     const resolvedOffice = rawOfficeId ? this.getOfficeDetails(rawOfficeId) : null;
 
@@ -1257,10 +1397,10 @@ export class EmployeeService implements OnModuleInit {
 
     const assignedOffice = resolvedOffice
       ? {
-          id: resolvedOffice.code || resolvedOffice.id,
-          code: resolvedOffice.code,
-          name: resolvedOffice.name,
-        }
+        id: resolvedOffice.code || resolvedOffice.id,
+        code: resolvedOffice.code,
+        name: resolvedOffice.name,
+      }
       : null;
 
     let roleName = 'EMPLOYEE';
@@ -1278,8 +1418,8 @@ export class EmployeeService implements OnModuleInit {
         roleId = 'role-hr-admin';
         isHrMember = true;
       } else if (normRole.includes('MANAGER')) {
-        roleName = 'EMPLOYEE';
-        roleId = 'role-employee';
+        roleName = 'MANAGER';
+        roleId = 'role-manager';
         isHrMember = false;
       } else {
         roleName = 'EMPLOYEE';
@@ -1322,22 +1462,22 @@ export class EmployeeService implements OnModuleInit {
     const cleanDeptCode = emp.department?.code || 'HR';
     const cleanDepartment = emp.department
       ? {
-          id: cleanDeptCode,
-          code: cleanDeptCode,
-          name: emp.department.name,
-          description: emp.department.description ?? null,
-        }
+        id: cleanDeptCode,
+        code: cleanDeptCode,
+        name: emp.department.name,
+        description: emp.department.description ?? null,
+      }
       : null;
 
     // Sanitize child designation while preserving clean code ID
     const cleanDesigCode = emp.designation?.code || 'ASSOCIATE';
     const cleanDesignation = emp.designation
       ? {
-          id: cleanDesigCode,
-          code: cleanDesigCode,
-          title: emp.designation.title,
-          description: emp.designation.description ?? null,
-        }
+        id: cleanDesigCode,
+        code: cleanDesigCode,
+        title: emp.designation.title,
+        description: emp.designation.description ?? null,
+      }
       : null;
 
     // Sanitize assignments array
@@ -1352,10 +1492,10 @@ export class EmployeeService implements OnModuleInit {
         isActive: Boolean(a.isActive),
         office: resolved
           ? {
-              id: resolved.code || resolved.id,
-              code: resolved.code,
-              name: resolved.name,
-            }
+            id: resolved.code || resolved.id,
+            code: resolved.code,
+            name: resolved.name,
+          }
           : undefined,
       };
     });
@@ -1373,6 +1513,18 @@ export class EmployeeService implements OnModuleInit {
       departmentId: cleanDeptCode,
       designation: cleanDesignation,
       designationId: cleanDesigCode,
+      managerId: emp.manager?.employeeCode || emp.managerId || null,
+      manager: emp.manager
+        ? {
+            id: emp.manager.employeeCode || emp.manager.id,
+            employeeCode: emp.manager.employeeCode,
+            firstName: emp.manager.firstName,
+            lastName: emp.manager.lastName,
+            name: `${emp.manager.firstName} ${emp.manager.lastName}`.trim(),
+            email: emp.manager.email,
+            departmentId: emp.manager.departmentId ?? null,
+          }
+        : null,
       status: emp.employmentStatus,
       jobTitle: displayJobTitle,
       isHr: isHrMember,
@@ -1416,20 +1568,22 @@ export class EmployeeService implements OnModuleInit {
       personalEmail: formatted.personalEmail || null,
       department: formatted.department
         ? {
-            id: formatted.department.id,
-            code: formatted.department.code,
-            name: formatted.department.name,
-          }
+          id: formatted.department.id,
+          code: formatted.department.code,
+          name: formatted.department.name,
+        }
         : null,
       departmentId: formatted.departmentId,
       designation: formatted.designation
         ? {
-            id: formatted.designation.id,
-            code: formatted.designation.code,
-            title: formatted.designation.title,
-          }
+          id: formatted.designation.id,
+          code: formatted.designation.code,
+          title: formatted.designation.title,
+        }
         : null,
       designationId: formatted.designationId,
+      managerId: formatted.managerId ?? null,
+      manager: formatted.manager ?? null,
       jobTitle: formatted.jobTitle,
       assignedOffices: (formatted.assignedOffices || []).map((o: any) => ({
         id: o.id,
@@ -2039,50 +2193,132 @@ export class EmployeeService implements OnModuleInit {
     return map[clean] || h.trim();
   }
 
-  async getHrStaff(): Promise<Array<{ id: string; name: string; email: string; role?: string }>> {
+  async getHrStaff(): Promise<
+    Array<{ id: string; name: string; email: string; role?: string; officeIds?: string[] }>
+  > {
+    // 1. Find real HR_ADMIN / SUPER_ADMIN users in auth_service (if accessible)
+    const authHrEmails = new Set<string>();
+    const adminUsers: Array<{ id: string; name: string; email: string; role: string; officeIds: string[] }> = [];
+    try {
+      const authRows = await this.prisma.$queryRawUnsafe<
+        Array<{ id: string; email: string; full_name: string | null; username: string | null; role_name: string }>
+      >(
+        `SELECT u.id, LOWER(u.email) as email, u.full_name, u.username, r.name as role_name
+         FROM auth_service.users u
+         JOIN auth_service.user_roles ur ON ur.user_id = u.id
+         JOIN auth_service.roles r ON r.id = ur.role_id
+         WHERE u.is_active = 1 AND r.name IN ('HR_ADMIN', 'HR', 'SUPER_ADMIN', 'ADMIN')`,
+      );
+      for (const row of authRows) {
+        const roleUpper = String(row.role_name || '').toUpperCase();
+        if (roleUpper === 'HR_ADMIN' || roleUpper === 'HR') {
+          authHrEmails.add(row.email.trim().toLowerCase());
+        } else if (roleUpper === 'SUPER_ADMIN' || roleUpper === 'ADMIN') {
+          adminUsers.push({
+            id: `admin-${row.id}`,
+            name: row.full_name?.trim() || row.username?.trim() || 'Administrator',
+            email: row.email.trim().toLowerCase(),
+            role: 'ADMIN',
+            officeIds: [],
+          });
+        }
+      }
+    } catch {
+      // Non-fatal if auth_service cross-DB query is unavailable
+    }
+
+    // 2. Query active HR employees from employee_service (excluding terminated)
     const hrEmployees = await this.prisma.employee.findMany({
       where: {
+        employmentStatus: { not: EmploymentStatus.TERMINATED },
         OR: [
           { department: { name: { contains: 'Human Resources' } } },
           { department: { code: 'HR' } },
           { email: { contains: '.hr@' } },
-          { email: 'priya.patil@company.com' },
+          ...(authHrEmails.size > 0 ? [{ email: { in: Array.from(authHrEmails) } }] : []),
         ],
       },
-      select: {
-        id: true,
-        employeeCode: true,
-        firstName: true,
-        lastName: true,
-        email: true,
+      include: {
+        assignments: {
+          where: { isActive: true },
+          select: { officeId: true },
+        },
       },
+      orderBy: { firstName: 'asc' },
     });
 
-    const staffList: Array<{ id: string; name: string; email: string; role?: string }> = hrEmployees.map((e) => ({
-      id: e.employeeCode || e.id,
-      name: `${e.firstName} ${e.lastName}`.trim(),
-      email: e.email,
-      role: 'HR_ADMIN',
-    }));
+    const staffList: Array<{ id: string; name: string; email: string; role?: string; officeIds?: string[] }> =
+      hrEmployees.map((e) => ({
+        id: e.employeeCode || e.id,
+        name: `${e.firstName} ${e.lastName}`.trim(),
+        email: e.email,
+        role: 'HR_ADMIN',
+        officeIds: e.assignments.map((a) => a.officeId).filter(Boolean),
+      }));
 
-    const defaultHrEmails = [
-      { name: 'Tejaswini Patil (HR)', email: 'tejaswinipatil3apr@gmail.com' },
-      { name: 'Priya Patil', email: 'priya.patil@company.com' },
-      { name: 'Tejaswini Patil (HR Dept)', email: 'tejaswini.patil.hr@company.com' },
-      { name: 'Admin', email: 'admin@company.com' },
-    ];
-
-    for (const def of defaultHrEmails) {
-      if (!staffList.some((s) => s.email.toLowerCase() === def.email.toLowerCase())) {
-        staffList.push({
-          id: `hr-${def.email}`,
-          name: def.name,
-          email: def.email,
-          role: 'HR_ADMIN',
-        });
+    // 3. Append real Admins from auth_service (without duplicating anyone already listed)
+    for (const adm of adminUsers) {
+      if (!staffList.some((s) => s.email.toLowerCase() === adm.email.toLowerCase())) {
+        staffList.push(adm);
       }
     }
 
     return staffList;
+  }
+
+  /**
+   * Lists active employees holding the MANAGER role, optionally filtered by department.
+   */
+  async getManagers(departmentId?: string) {
+    const res = await this.listEmployees({
+      all: true,
+      departmentId,
+      role: 'MANAGER',
+    });
+    return (res.items || []).filter(
+      (item: any) => String(item.status || '').toUpperCase() !== 'TERMINATED',
+    );
+  }
+
+  /**
+   * Resolves hierarchical approvers for an employee based on their role, assigned manager, and assigned office(s):
+   * - EMPLOYEE -> Assigned Manager + Location HR(s)
+   * - MANAGER -> Location HR(s) + All Admins
+   * - HR_ADMIN -> All Admins only
+   */
+  async getHierarchyApprovers(idOrCode: string) {
+    const employee = await this.getEmployeeById(idOrCode);
+    const staff = await this.getHrStaff();
+    const empOfficeSet = new Set(
+      [
+        ...(employee.officeIds || []),
+        ...(employee.assignedOffices?.map((o: any) => o.code || o.id) || []),
+        employee.officeLocationId,
+        employee.primaryOfficeId,
+      ]
+        .filter(Boolean)
+        .map((v: any) => String(v).trim().toLowerCase()),
+    );
+
+    const admins = staff.filter((s) => String(s.role || '').toUpperCase() === 'ADMIN');
+    const allHrs = staff.filter((s) => String(s.role || '').toUpperCase() !== 'ADMIN');
+    const locationHrs =
+      empOfficeSet.size === 0
+        ? allHrs
+        : allHrs.filter((hr) =>
+            (hr.officeIds || []).some((oid) => empOfficeSet.has(String(oid).trim().toLowerCase())),
+          );
+
+    return {
+      employeeId: employee.employeeCode || employee.id,
+      fullName: `${employee.firstName} ${employee.lastName}`.trim(),
+      email: employee.email,
+      role: employee.role?.name || 'EMPLOYEE',
+      department: employee.department || null,
+      officeIds: employee.officeIds || [],
+      manager: employee.manager || null,
+      locationHrs,
+      admins,
+    };
   }
 }

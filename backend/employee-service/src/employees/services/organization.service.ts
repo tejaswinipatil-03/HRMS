@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AppException } from '../../common/exceptions/app.exception';
 import { ErrorCodes } from '../../common/constants/error-codes';
-import { CreateDepartmentDto } from '../dto/department.dto';
+import { CreateDepartmentDto, UpdateDepartmentDto } from '../dto/department.dto';
 import { CreateDesignationDto } from '../dto/designation.dto';
 
 @Injectable()
@@ -36,23 +36,104 @@ export class OrganizationService {
   }
 
   async createDepartment(dto: CreateDepartmentDto) {
-    const existing = await this.prisma.department.findUnique({
-      where: { code: dto.code },
+    const cleanCode = dto.code.trim().toUpperCase();
+    const cleanName = dto.name.trim();
+    const existing = await this.prisma.department.findFirst({
+      where: { OR: [{ code: cleanCode }, { name: cleanName }] },
     });
     if (existing) {
       throw new AppException(
         ErrorCodes.VALIDATION_FAILED,
-        `Department with code ${dto.code} already exists`,
+        `Department with code "${cleanCode}" or name "${cleanName}" already exists`,
         HttpStatus.CONFLICT,
       );
     }
 
-    const created = await this.prisma.department.create({ data: dto });
+    const created = await this.prisma.department.create({
+      data: {
+        code: cleanCode,
+        name: cleanName,
+        description: dto.description?.trim() || undefined,
+      },
+    });
     return {
       id: created.code || created.id,
       code: created.code,
       name: created.name,
       description: created.description,
+      status: 'ACTIVE',
+      employeeCount: 0,
+    };
+  }
+
+  async updateDepartment(idOrCode: string, dto: UpdateDepartmentDto) {
+    const existing = await this.prisma.department.findFirst({
+      where: { OR: [{ id: idOrCode }, { code: idOrCode }] },
+      include: { _count: { select: { employees: true } } },
+    });
+    if (!existing) {
+      throw new AppException(ErrorCodes.DEPARTMENT_NOT_FOUND, 'Department not found', HttpStatus.NOT_FOUND);
+    }
+
+    const nextCode = dto.code !== undefined ? dto.code.trim().toUpperCase() : undefined;
+    const nextName = dto.name !== undefined ? dto.name.trim() : undefined;
+
+    if (nextCode && nextCode !== existing.code) {
+      const conflict = await this.prisma.department.findUnique({ where: { code: nextCode } });
+      if (conflict && conflict.id !== existing.id) {
+        throw new AppException(
+          ErrorCodes.VALIDATION_FAILED,
+          `Department with code "${nextCode}" already exists`,
+          HttpStatus.CONFLICT,
+        );
+      }
+    }
+
+    const updated = await this.prisma.department.update({
+      where: { id: existing.id },
+      data: {
+        code: nextCode,
+        name: nextName,
+        description: dto.description !== undefined ? dto.description?.trim() || null : undefined,
+      },
+    });
+
+    return {
+      id: updated.code || updated.id,
+      code: updated.code,
+      name: updated.name,
+      description: updated.description,
+      status: 'ACTIVE',
+      employeeCount: existing._count?.employees ?? 0,
+    };
+  }
+
+  async deleteDepartment(idOrCode: string) {
+    const existing = await this.prisma.department.findFirst({
+      where: { OR: [{ id: idOrCode }, { code: idOrCode }] },
+      include: { _count: { select: { employees: true, designations: true } } },
+    });
+    if (!existing) {
+      throw new AppException(ErrorCodes.DEPARTMENT_NOT_FOUND, 'Department not found', HttpStatus.NOT_FOUND);
+    }
+
+    if ((existing._count?.employees ?? 0) > 0) {
+      throw new AppException(
+        ErrorCodes.VALIDATION_FAILED,
+        `Cannot remove department "${existing.name}" while ${existing._count.employees} employee(s) are assigned. Reassign them first.`,
+        HttpStatus.CONFLICT,
+      );
+    }
+
+    if ((existing._count?.designations ?? 0) > 0) {
+      await this.prisma.designation.deleteMany({ where: { departmentId: existing.id } });
+    }
+
+    await this.prisma.department.delete({ where: { id: existing.id } });
+    return {
+      success: true,
+      id: existing.code || existing.id,
+      message: `Department "${existing.name}" removed successfully`,
     };
   }
 
@@ -135,7 +216,8 @@ export class OrganizationService {
   async listRoles() {
     return [
       { id: 'role-super-admin', name: 'SUPER_ADMIN', description: 'Full administrative access across the system', employeeCount: 1 },
-      { id: 'role-hr-admin', name: 'HR_ADMIN', description: 'Manages employees, departments, devices and face-template references', employeeCount: 1 },
+      { id: 'role-hr-admin', name: 'HR_ADMIN', description: 'Manages office-scoped employees, approvals, and HR operations', employeeCount: 1 },
+      { id: 'role-manager', name: 'MANAGER', description: 'Department Manager overseeing direct reports and team approvals', employeeCount: 1 },
       { id: 'role-employee', name: 'EMPLOYEE', description: 'Standard employee with access to their own record', employeeCount: 1 },
     ];
   }

@@ -109,27 +109,80 @@ export function isEmployeeInAnyOffice(
 }
 
 export interface HrOfficeScopeResult {
+  scopeType?: 'ALL' | 'HR_OFFICE' | 'MANAGER_TEAM';
   hrEmployee: Employee | null;
+  managerEmployee?: Employee | null;
   assignedOffices: Office[];
   isScoped: boolean;
   jurisdictionLabel: string;
 }
 
+export function isEmployeeAssignedToManager(
+  employee: Employee,
+  manager: Employee | null | undefined,
+): boolean {
+  if (!employee || !manager) return false;
+  const empMgrId = String(employee.managerId || employee.manager?.employeeCode || employee.manager?.id || '').trim().toLowerCase();
+  if (!empMgrId) return false;
+  const mgrCandidates = [manager.id, manager.employeeCode, (manager as any).userId]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  return mgrCandidates.includes(empMgrId);
+}
+
+export function filterEmployeesForViewerScope(
+  employees: Employee[],
+  scope: HrOfficeScopeResult,
+): Employee[] {
+  if (!scope.isScoped) return employees;
+  if (scope.scopeType === 'MANAGER_TEAM') {
+    return employees.filter((emp) => isEmployeeAssignedToManager(emp, scope.managerEmployee));
+  }
+  return employees.filter((emp) => isEmployeeInAnyOffice(emp, scope.assignedOffices));
+}
+
 /**
- * Resolves the logged-in user's office scope.
- * - For ADMIN: Returns isScoped = false, all offices available.
- * - For HR: Resolves the HR employee profile and limits assignedOffices strictly to the HR's office(s).
+ * Resolves the logged-in user's data visibility scope:
+ * - ADMIN: global visibility (isScoped = false)
+ * - HR: office-scoped visibility (HR's assigned offices)
+ * - MANAGER: direct-report team visibility (employees whose managerId === currentManager)
  */
-let cachedHrEmp: { userId: string; emp: Employee | null; exp: number } | null = null;
+let cachedStaffEmp: { userId: string; emp: Employee | null; exp: number } | null = null;
+
+export async function resolveCurrentStaffEmployee(user: AuthUser | null): Promise<Employee | null> {
+  if (!user) return null;
+  const now = Date.now();
+  if (cachedStaffEmp && cachedStaffEmp.userId === user.id && cachedStaffEmp.exp > now) {
+    return cachedStaffEmp.emp;
+  }
+
+  let emp = await fetchEmployeeMe().catch(() => null);
+  if (!emp && user.email) {
+    const cleanEmail = user.email.toLowerCase().replace(/\.hr\d*(?=@|$)/i, '');
+    const res = await fetchEmployees({ search: cleanEmail }).catch(() => ({ data: [] as Employee[] }));
+    const list = Array.isArray(res.data) ? res.data : [];
+    emp =
+      list.find(
+        (e) =>
+          e.email?.toLowerCase() === user.email.toLowerCase() ||
+          e.email?.toLowerCase() === cleanEmail,
+      ) ||
+      list[0] ||
+      null;
+  }
+  cachedStaffEmp = { userId: user.id, emp, exp: now + 5 * 60 * 1000 };
+  return emp;
+}
 
 export async function resolveHrOfficeScope(
   user: AuthUser | null,
   allOffices: Office[]
 ): Promise<HrOfficeScopeResult> {
-  // If not HR, global visibility
-  if (!user || user.appRole !== 'HR') {
+  if (!user || (user.appRole !== 'HR' && user.appRole !== 'MANAGER')) {
     return {
+      scopeType: 'ALL',
       hrEmployee: null,
+      managerEmployee: null,
       assignedOffices: allOffices,
       isScoped: false,
       jurisdictionLabel: 'All Offices (Organization-Wide)',
@@ -137,71 +190,65 @@ export async function resolveHrOfficeScope(
   }
 
   try {
-    const now = Date.now();
-    let hrEmp: Employee | null = null;
-    if (cachedHrEmp && cachedHrEmp.userId === user.id && cachedHrEmp.exp > now) {
-      hrEmp = cachedHrEmp.emp;
-    } else {
-      // 1. Cleanly resolve the current HR user profile via /employees/me without exposing raw auth UUID in request URL
-      hrEmp = await fetchEmployeeMe();
+    const staffEmp = await resolveCurrentStaffEmployee(user);
 
-      // 2. If not found via /employees/me, lookup by email (supporting .hr suffix variations)
-      if (!hrEmp) {
-        const hrEmail = user.email.toLowerCase();
-        const cleanEmail = hrEmail.replace(/\.hr\d*(?=@|$)/i, '');
-        const res = await fetchEmployees({ search: cleanEmail });
-        const list = Array.isArray(res.data) ? res.data : [];
-        hrEmp =
-          list.find(
-            (e) =>
-              e.email?.toLowerCase() === hrEmail ||
-              e.email?.toLowerCase() === cleanEmail
-          ) ||
-          list[0] ||
-          null;
-      }
-      cachedHrEmp = { userId: user.id, emp: hrEmp, exp: now + 5 * 60 * 1000 };
+    if (user.appRole === 'MANAGER') {
+      const mgrName = staffEmp
+        ? `${staffEmp.firstName} ${staffEmp.lastName}`.trim()
+        : user.fullName || user.email || 'Manager';
+      const deptName = staffEmp?.department?.name ? ` • ${staffEmp.department.name}` : '';
+      return {
+        scopeType: 'MANAGER_TEAM',
+        hrEmployee: null,
+        managerEmployee: staffEmp,
+        assignedOffices: allOffices,
+        isScoped: true,
+        jurisdictionLabel: `Managed Team: ${mgrName}${deptName}`,
+      };
     }
 
-    if (hrEmp) {
-      // Find matching offices in allOffices
-      const matched = allOffices.filter((off) => isEmployeeInOffice(hrEmp!, off));
+    if (staffEmp) {
+      const matched = allOffices.filter((off) => isEmployeeInOffice(staffEmp, off));
 
       if (matched.length > 0) {
         return {
-          hrEmployee: hrEmp,
+          scopeType: 'HR_OFFICE',
+          hrEmployee: staffEmp,
+          managerEmployee: null,
           assignedOffices: matched,
           isScoped: true,
           jurisdictionLabel: matched.map((o) => `${o.name} (${o.code})`).join(', '),
         };
       }
 
-      // If hrEmp has assignedOffices not yet in allOffices list
-      if (Array.isArray(hrEmp.assignedOffices) && hrEmp.assignedOffices.length > 0) {
-        const virtualOffices: Office[] = hrEmp.assignedOffices.map((ao) => ({
+      if (Array.isArray(staffEmp.assignedOffices) && staffEmp.assignedOffices.length > 0) {
+        const virtualOffices: Office[] = staffEmp.assignedOffices.map((ao) => ({
           id: ao.id,
           code: ao.code || ao.id,
           name: ao.name,
           isActive: true,
         }));
         return {
-          hrEmployee: hrEmp,
+          scopeType: 'HR_OFFICE',
+          hrEmployee: staffEmp,
+          managerEmployee: null,
           assignedOffices: virtualOffices,
           isScoped: true,
           jurisdictionLabel: virtualOffices.map((o) => `${o.name} (${o.code})`).join(', '),
         };
       }
 
-      // Fallback by officeLocationName
-      if (hrEmp.officeLocationName) {
+      if (staffEmp.officeLocationName) {
         const nameMatches = allOffices.filter(
           (o) =>
-            hrEmp!.officeLocationName!.toLowerCase().includes(o.name.toLowerCase()) ||
-            hrEmp!.officeLocationName!.toLowerCase().includes(o.code.toLowerCase())
+            staffEmp.officeLocationName!.toLowerCase().includes(o.name.toLowerCase()) ||
+            staffEmp.officeLocationName!.toLowerCase().includes(o.code.toLowerCase())
         );
         if (nameMatches.length > 0) {
           return {
-            hrEmployee: hrEmp,
+            scopeType: 'HR_OFFICE',
+            hrEmployee: staffEmp,
+            managerEmployee: null,
             assignedOffices: nameMatches,
             isScoped: true,
             jurisdictionLabel: nameMatches.map((o) => `${o.name} (${o.code})`).join(', '),
@@ -210,11 +257,13 @@ export async function resolveHrOfficeScope(
       }
     }
   } catch (err) {
-    console.warn('Could not resolve HR office scope from employee service:', err);
+    console.warn('Could not resolve user office/team scope from employee service:', err);
   }
 
   return {
+    scopeType: 'ALL',
     hrEmployee: null,
+    managerEmployee: null,
     assignedOffices: allOffices,
     isScoped: false,
     jurisdictionLabel: 'All Offices',

@@ -7,7 +7,12 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "location"
+        ]
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -21,6 +26,9 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
         "CAMERA"
       ]
     },
@@ -33,7 +41,12 @@
       [  
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Allow Momo HRMS to use your location to verify presence in assigned office geofences."
+          "locationAlwaysAndWhenInUsePermission": "Allow Momo HRMS to use your location to verify presence in assigned office geofences.",
+          "locationAlwaysPermission": "Allow Momo HRMS to use your location in the background to ensure your attendance session remains accurate when the app is minimized.",
+          "locationWhenInUsePermission": "Allow Momo HRMS to use your location to verify office geofence attendance.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "isIosBackgroundLocationEnabled": true
         }
       ],
       [
@@ -46,6 +59,7 @@
         "expo-build-properties",
         {
           "android": {
+            "usesCleartextTraffic": true,
             "enableProguardInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true
           }

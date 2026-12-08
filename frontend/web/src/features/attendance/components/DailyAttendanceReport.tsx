@@ -23,6 +23,8 @@ import CalendarTodayIcon from '@mui/icons-material/CalendarToday';
 import type { AttendanceSession } from '../types/attendance';
 import type { Employee } from '../../../types/employee';
 import { downloadCsv } from '../utils/csvExport';
+import { aggregateSessionsByEmployeeDay, buildEmployeeLookup } from '../utils/sessionAggregation';
+import { SessionSegmentsBadge } from './SessionSegmentsBadge';
 
 interface DailyAttendanceReportProps {
   open: boolean;
@@ -45,40 +47,34 @@ export function DailyAttendanceReport({
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
   // Map employee lookup
-  const empMap = useMemo(() => {
-    const map = new Map<string, Employee>();
-    for (const e of employees) {
-      if (e.id) map.set(e.id, e);
-      if (e.employeeCode) map.set(e.employeeCode, e);
-    }
-    return map;
-  }, [employees]);
+  const empMap = useMemo(() => buildEmployeeLookup(employees), [employees]);
 
-  // Filter sessions for the selected day
-  const dailySessions = useMemo(() => {
-    return sessions.filter((s) => s.attendanceDate === selectedDate);
-  }, [sessions, selectedDate]);
+  // Aggregate sessions by employee for the selected day (combined working hours, first check-in, last check-out)
+  const dailyRecords = useMemo(() => {
+    const daySessions = sessions.filter((s) => (s.attendanceDate || '').slice(0, 10) === selectedDate);
+    return aggregateSessionsByEmployeeDay(daySessions, employees);
+  }, [sessions, employees, selectedDate]);
 
   // Filtered by search query (employee name or code)
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return dailySessions;
-    return dailySessions.filter((s) => {
-      const emp = empMap.get(s.employeeId);
+    if (!q) return dailyRecords;
+    return dailyRecords.filter((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}`.toLowerCase() : '';
-      const code = (emp?.employeeCode || s.employeeId).toLowerCase();
+      const code = (emp?.employeeCode || d.canonicalEmployeeId).toLowerCase();
       const dept = (emp?.department?.name || '').toLowerCase();
       return name.includes(q) || code.includes(q) || dept.includes(q);
     });
-  }, [dailySessions, search, empMap]);
+  }, [dailyRecords, search, empMap]);
 
-  // Summary Metrics
-  const presentCount = dailySessions.length;
-  const onTimeCount = dailySessions.filter(
-    (s) => s.checkInStatus === 'ON_TIME' || s.checkInStatus === 'GRACE_PERIOD',
+  // Summary Metrics (per unique employee)
+  const presentCount = dailyRecords.length;
+  const onTimeCount = dailyRecords.filter(
+    (d) => d.firstCheckInStatus === 'ON_TIME' || d.firstCheckInStatus === 'GRACE_PERIOD',
   ).length;
-  const lateCount = dailySessions.filter((s) => s.checkInStatus === 'LATE').length;
-  const totalSeconds = dailySessions.reduce((acc, s) => acc + (s.totalWorkingSeconds || 0), 0);
+  const lateCount = dailyRecords.filter((d) => d.firstCheckInStatus === 'LATE').length;
+  const totalSeconds = dailyRecords.reduce((acc, d) => acc + (d.totalWorkingSeconds || 0), 0);
   const totalHours = (totalSeconds / 3600).toFixed(1);
 
   const handleExport = () => {
@@ -87,21 +83,22 @@ export function DailyAttendanceReport({
       'Employee Name',
       'Department',
       'Attendance Date',
-      'Check-In Time',
-      'Check-Out Time',
-      'Working Hours',
+      'First Check-In Time',
+      'Last Check-Out Time',
+      'Combined Working Hours',
+      'Sessions',
       'Punctuality Status',
       'Checkout Type',
     ];
-    const rows = filteredRows.map((s) => {
-      const emp = empMap.get(s.employeeId);
+    const rows = filteredRows.map((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}` : 'N/A';
-      const code = emp?.employeeCode || s.employeeId;
+      const code = emp?.employeeCode || d.canonicalEmployeeId;
       const dept = emp?.department?.name || 'General';
-      const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString() : 'N/A';
-      const checkOutTime = s.checkOutAt ? new Date(s.checkOutAt).toLocaleTimeString() : 'In Progress';
-      const hours = (s.totalWorkingSeconds / 3600).toFixed(2);
-      return [code, name, dept, s.attendanceDate, checkInTime, checkOutTime, hours, s.checkInStatus, s.checkoutType || 'NORMAL'];
+      const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString() : 'N/A';
+      const checkOutTime = d.lastCheckOutAt ? new Date(d.lastCheckOutAt).toLocaleTimeString() : 'In Progress';
+      const hours = (d.totalWorkingSeconds / 3600).toFixed(2);
+      return [code, name, dept, d.attendanceDate, checkInTime, checkOutTime, hours, d.sessionCount, d.firstCheckInStatus, d.checkoutType || 'NORMAL'];
     });
 
     downloadCsv(`daily_attendance_${selectedDate}`, headers, rows);
@@ -128,7 +125,7 @@ export function DailyAttendanceReport({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         {/* Controls Bar */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -189,33 +186,38 @@ export function DailyAttendanceReport({
               ) : (
                 filteredRows
                   .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
-                  .map((s) => {
-                    const emp = empMap.get(s.employeeId);
-                    const name = emp ? `${emp.firstName} ${emp.lastName}` : s.employeeId;
-                    const code = emp?.employeeCode || s.employeeId;
+                  .map((d) => {
+                    const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
+                    const name = emp ? `${emp.firstName} ${emp.lastName}` : d.canonicalEmployeeId;
+                    const code = emp?.employeeCode || d.canonicalEmployeeId;
                     const dept = emp?.department?.name || 'General';
-                    const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
-                    const checkOutTime = s.checkOutAt ? new Date(s.checkOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Working';
-                    const hours = (s.totalWorkingSeconds / 3600).toFixed(1);
+                    const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+                    const checkOutTime = d.lastCheckOutAt ? new Date(d.lastCheckOutAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.hasActiveSession ? 'Working' : '—';
+                    const hours = (d.totalWorkingSeconds / 3600).toFixed(1);
 
                     return (
-                      <TableRow key={s.id} hover>
+                      <TableRow key={d.key} hover>
                         <TableCell>
-                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                            {name}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {code}
-                          </Typography>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                            <Box>
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                {name}
+                              </Typography>
+                              <Typography variant="caption" color="text.secondary">
+                                {code}
+                              </Typography>
+                            </Box>
+                            <SessionSegmentsBadge sessions={d.sessions} sessionCount={d.sessionCount} />
+                          </Box>
                         </TableCell>
                         <TableCell>{dept}</TableCell>
                         <TableCell>{checkInTime}</TableCell>
                         <TableCell>{checkOutTime}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{hours}h</TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>{hours}h</TableCell>
                         <TableCell>
                           <Chip
-                            label={s.checkInStatus === 'ON_TIME' ? 'On Time' : s.checkInStatus === 'GRACE_PERIOD' ? 'Grace Period' : 'Late'}
-                            color={s.checkInStatus === 'ON_TIME' ? 'success' : s.checkInStatus === 'GRACE_PERIOD' ? 'info' : 'warning'}
+                            label={d.firstCheckInStatus === 'ON_TIME' ? 'On Time' : d.firstCheckInStatus === 'GRACE_PERIOD' ? 'Grace Period' : 'Late'}
+                            color={d.firstCheckInStatus === 'ON_TIME' ? 'success' : d.firstCheckInStatus === 'GRACE_PERIOD' ? 'info' : 'warning'}
                             size="small"
                             variant="filled"
                             sx={{ fontWeight: 600, fontSize: '0.75rem' }}
@@ -223,7 +225,7 @@ export function DailyAttendanceReport({
                         </TableCell>
                         <TableCell>
                           <Chip
-                            label={s.status.replace(/_/g, ' ')}
+                            label={d.status.replace(/_/g, ' ')}
                             size="small"
                             variant="outlined"
                             sx={{ fontWeight: 600, fontSize: '0.75rem' }}

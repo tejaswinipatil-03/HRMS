@@ -143,6 +143,11 @@ export class CreateEmployeeDto {
   @IsString()
   profilePhotoUrl?: string;
 
+  @ApiPropertyOptional({ description: 'Assigned Manager UUID or employeeCode (one manager per employee)' })
+  @IsOptional()
+  @IsString()
+  managerId?: string | null;
+
   @ApiPropertyOptional({ description: 'Employment type: EMPLOYEE or INTERN' })
   @IsOptional()
   @IsString()

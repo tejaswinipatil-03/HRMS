@@ -331,8 +331,19 @@ export const EmployeeAttendanceReportView: React.FC<EmployeeAttendanceReportView
     const specialConditionSeconds = sessions.reduce((acc, s) => acc + (s.specialConditionSeconds || 0), 0);
     const avgWorkingSeconds = presentDays > 0 ? Math.round(totalWorkingSeconds / presentDays) : 0;
 
-    const lateSessions = sessions.filter((s) => s.checkInStatus === 'LATE');
-    const lateDays = new Set(lateSessions.map((s) => s.attendanceDate)).size;
+    // Evaluate punctuality strictly from the earliest check-in of each day
+    const firstSessionByDate = new Map<string, AttendanceSession>();
+    const chronoSessions = [...sessions].sort(
+      (a, b) => new Date(a.checkInAt).getTime() - new Date(b.checkInAt).getTime(),
+    );
+    for (const s of chronoSessions) {
+      if (!firstSessionByDate.has(s.attendanceDate)) {
+        firstSessionByDate.set(s.attendanceDate, s);
+      }
+    }
+    const lateDays = Array.from(firstSessionByDate.values()).filter(
+      (s) => s.checkInStatus === 'LATE',
+    ).length;
 
     const autoCheckoutSessions = sessions.filter(
       (s) =>

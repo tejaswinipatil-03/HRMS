@@ -12,6 +12,7 @@ import {
   markNotificationAsRead,
 } from '../services/notificationService';
 import type { AppNotification } from '../types/notification';
+import { isNotificationVisibleToUser } from '../utils/visibility';
 import { NotificationTable } from '../components/NotificationTable';
 import { NotificationPreviewDialog } from '../components/NotificationPreviewDialog';
 import { useNotifications } from '../../../context/NotificationContext';
@@ -37,39 +38,7 @@ export default function NotificationHistoryPage() {
     try {
       const res = await fetchNotifications();
       const rawItems = res.items ?? [];
-      const userEmail = (user?.email || '').trim().toLowerCase();
-      const visible = rawItems.filter((item) => {
-        const meta = (item.metadata || {}) as Record<string, any>;
-        const itemRecipEmail = (meta.recipientEmail || meta.email || (item as any).recipientEmail || '').trim().toLowerCase();
-        const itemSenderEmail = (meta.senderEmail || (item as any).senderEmail || '').trim().toLowerCase();
-        const targetMode = (meta.targetMode || (item as any).targetMode || '').trim().toUpperCase();
-        const recipType = (item.recipientType || '').trim().toUpperCase();
-        const recipId = (item.recipientId || '').trim();
-
-        if (recipId === 'ALL' || recipType === 'BROADCAST' || targetMode === 'BROADCAST') return true;
-        if (
-          (userEmail && itemRecipEmail === userEmail) ||
-          (userEmail && recipId.toLowerCase() === userEmail) ||
-          (user?.username && recipId.toLowerCase() === user.username.toLowerCase()) ||
-          (user?.id && recipId === user.id)
-        ) return true;
-        if (
-          (userEmail && itemSenderEmail === userEmail) ||
-          (user?.username && meta.senderUserId && String(meta.senderUserId).toLowerCase() === user.username.toLowerCase()) ||
-          (user?.fullName && item.from && item.from.toLowerCase().includes(user.fullName.toLowerCase())) ||
-          (user?.username && item.from && item.from.toLowerCase().includes(user.username.toLowerCase()))
-        ) return true;
-        if (targetMode === 'SPECIFIC' || recipType === 'INDIVIDUAL') {
-          return false;
-        }
-        if (user?.appRole === 'ADMIN') {
-          return recipId === 'ADMIN' || recipType === 'ADMIN' || targetMode === 'ADMIN';
-        }
-        if (user?.appRole === 'HR') {
-          return recipId === 'HR' || recipType === 'HR' || targetMode === 'HR' || item.type === 'SPECIAL_WORKING_HOURS_REQUEST';
-        }
-        return false;
-      });
+      const visible = rawItems.filter((item) => isNotificationVisibleToUser(item, user));
       setAllNotifications(visible);
     } catch (err: unknown) {
       const msg =

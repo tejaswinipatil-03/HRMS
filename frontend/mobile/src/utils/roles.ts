@@ -4,20 +4,23 @@ import type { AppRole, AuthUser, BackendUser } from '../types/auth';
 export const BACKEND_ROLES = {
   SUPER_ADMIN: 'SUPER_ADMIN',
   HR_ADMIN: 'HR_ADMIN',
+  MANAGER: 'MANAGER',
   EMPLOYEE: 'EMPLOYEE',
 } as const;
 
 /**
  * Backend role -> frontend module.
  * A user can hold several roles, so the highest one wins:
- * SUPER_ADMIN -> ADMIN, HR_ADMIN -> HR, EMPLOYEE -> EMPLOYEE.
+ * SUPER_ADMIN -> ADMIN, HR_ADMIN -> HR, MANAGER -> MANAGER, EMPLOYEE -> EMPLOYEE.
  * Custom roles created later (unknown names) return null = no module access.
  */
 export function resolveAppRole(roles?: readonly string[] | null): AppRole | null {
   if (!roles || !Array.isArray(roles)) return null;
-  if (roles.includes(BACKEND_ROLES.SUPER_ADMIN)) return 'ADMIN';
-  if (roles.includes(BACKEND_ROLES.HR_ADMIN)) return 'HR';
-  if (roles.includes(BACKEND_ROLES.EMPLOYEE)) return 'EMPLOYEE';
+  const norm = roles.map((r) => String(r).toUpperCase());
+  if (norm.includes(BACKEND_ROLES.SUPER_ADMIN) || norm.includes('ADMIN')) return 'ADMIN';
+  if (norm.includes(BACKEND_ROLES.HR_ADMIN) || norm.includes('HR')) return 'HR';
+  if (norm.some((r) => r.includes('MANAGER'))) return 'MANAGER';
+  if (norm.includes(BACKEND_ROLES.EMPLOYEE)) return 'EMPLOYEE';
   return null;
 }
 
@@ -53,5 +56,6 @@ export function toAuthUser(user?: BackendUser | null): AuthUser {
 export const ROLE_LABELS: Record<AppRole, string> = {
   ADMIN: 'Admin',
   HR: 'HR',
+  MANAGER: 'Manager',
   EMPLOYEE: 'Employee',
 };

@@ -10,6 +10,27 @@ export interface SendNotificationPayload {
   metadata?: Record<string, any>;
 }
 
+/**
+ * Classifies an approver target email into exact notification routing:
+ * - Admin emails -> { recipientId: 'ADMIN', recipientType: 'ADMIN' } (all Admins, zero HR)
+ * - Specific HR email -> { recipientId: email, recipientType: 'INDIVIDUAL' } (that HR + Admins)
+ * - Generic/unset -> { recipientId: 'HR', recipientType: 'HR' }
+ */
+export function resolveApproverRecipient(targetEmail?: string): {
+  recipientId: string;
+  recipientType: 'ADMIN' | 'INDIVIDUAL' | 'HR';
+  normalizedEmail: string;
+} {
+  const clean = (targetEmail || '').trim().toLowerCase();
+  if (!clean || clean === 'hr' || clean === 'hr@company.com') {
+    return { recipientId: 'HR', recipientType: 'HR', normalizedEmail: clean || 'hr@company.com' };
+  }
+  if (clean === 'admin' || clean.includes('admin@') || clean.startsWith('admin.')) {
+    return { recipientId: 'ADMIN', recipientType: 'ADMIN', normalizedEmail: clean };
+  }
+  return { recipientId: clean, recipientType: 'INDIVIDUAL', normalizedEmail: clean };
+}
+
 @Injectable()
 export class NotificationClientService {
   private readonly logger = new Logger(NotificationClientService.name);

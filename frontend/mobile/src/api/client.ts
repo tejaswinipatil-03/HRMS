@@ -9,7 +9,7 @@ import {
   FACE_API_URL,
 } from '../config/env';
 import type { ApiErrorBody, AuthResponse } from '../types/auth';
-import { clearTokens, getAccessToken, getRefreshToken, saveTokens } from './tokenStorage';
+import { clearTokens, getAccessToken, getRefreshToken, initAccessToken, saveTokens } from './tokenStorage';
 
 export const api = axios.create({
   baseURL: API_URL,
@@ -108,8 +108,8 @@ export function refreshSession(): Promise<AuthResponse> {
 }
 
 function attachInterceptors(instance: AxiosInstance) {
-  instance.interceptors.request.use((config) => {
-    const token = getAccessToken();
+  instance.interceptors.request.use(async (config) => {
+    const token = getAccessToken() || (await initAccessToken());
     if (token && !config.headers.Authorization) {
       config.headers.Authorization = `Bearer ${token}`;
     }

@@ -22,6 +22,7 @@ import {
   markNotificationAsRead,
 } from '../features/notifications/services/notificationService';
 import type { AppNotification } from '../features/notifications/types/notification';
+import { isNotificationVisibleToUser } from '../features/notifications/utils/visibility';
 
 export function NotificationBell() {
   const { user } = useAuth();
@@ -32,10 +33,10 @@ export function NotificationBell() {
 
   // Synchronize incoming real-time notifications from NotificationContext
   useEffect(() => {
-    if (latestNotification) {
+    if (latestNotification && isNotificationVisibleToUser(latestNotification, user)) {
       setNotifications((prev) => [latestNotification as any, ...prev.slice(0, 19)]);
     }
-  }, [latestNotification]);
+  }, [latestNotification, user]);
 
   const handleOpen = async (event: MouseEvent<HTMLButtonElement>) => {
     setAnchorEl(event.currentTarget);
@@ -44,39 +45,7 @@ export function NotificationBell() {
     try {
       const data = await fetchNotifications();
       const items = data?.items ?? [];
-      const userEmail = (user.email || '').trim().toLowerCase();
-      const visible = items.filter((item) => {
-        const meta = (item.metadata || {}) as Record<string, any>;
-        const itemRecipEmail = (meta.recipientEmail || meta.email || (item as any).recipientEmail || '').trim().toLowerCase();
-        const itemSenderEmail = (meta.senderEmail || (item as any).senderEmail || '').trim().toLowerCase();
-        const targetMode = (meta.targetMode || (item as any).targetMode || '').trim().toUpperCase();
-        const recipType = (item.recipientType || '').trim().toUpperCase();
-        const recipId = (item.recipientId || '').trim();
-
-        if (recipId === 'ALL' || recipType === 'BROADCAST' || targetMode === 'BROADCAST') return true;
-        if (
-          (userEmail && itemRecipEmail === userEmail) ||
-          (userEmail && recipId.toLowerCase() === userEmail) ||
-          (user.username && recipId.toLowerCase() === user.username.toLowerCase()) ||
-          (user.id && recipId === user.id)
-        ) return true;
-        if (
-          (userEmail && itemSenderEmail === userEmail) ||
-          (user.username && meta.senderUserId && String(meta.senderUserId).toLowerCase() === user.username.toLowerCase()) ||
-          (user.fullName && item.from && item.from.toLowerCase().includes(user.fullName.toLowerCase())) ||
-          (user.username && item.from && item.from.toLowerCase().includes(user.username.toLowerCase()))
-        ) return true;
-        if (targetMode === 'SPECIFIC' || recipType === 'INDIVIDUAL') {
-          return false;
-        }
-        if (user.appRole === 'ADMIN') {
-          return recipId === 'ADMIN' || recipType === 'ADMIN' || targetMode === 'ADMIN';
-        }
-        if (user.appRole === 'HR') {
-          return recipId === 'HR' || recipType === 'HR' || targetMode === 'HR' || item.type === 'SPECIAL_WORKING_HOURS_REQUEST';
-        }
-        return false;
-      });
+      const visible = items.filter((item) => isNotificationVisibleToUser(item, user));
       setNotifications(visible.slice(0, 15));
       setUnreadCount(visible.filter((n) => !n.isRead).length);
     } finally {

@@ -1,9 +1,23 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Request } from 'express';
 import { OrganizationService } from '../services/organization.service';
-import { CreateDepartmentDto } from '../dto/department.dto';
+import { CreateDepartmentDto, UpdateDepartmentDto } from '../dto/department.dto';
 import { CreateDesignationDto } from '../dto/designation.dto';
 import { ApiMessage } from '../../common/decorators/api-message.decorator';
+import { assertAdminRequest } from '../../common/utils/request-user.util';
 
 @ApiTags('organization')
 @Controller('organization')
@@ -18,10 +32,32 @@ export class OrganizationController {
 
   @Post('departments')
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Create a new department' })
+  @ApiOperation({ summary: 'Create a new department (Admin only)' })
   @ApiMessage('Department created successfully')
-  async createDepartment(@Body() dto: CreateDepartmentDto) {
+  async createDepartment(@Req() req: Request, @Body() dto: CreateDepartmentDto) {
+    assertAdminRequest(req, 'create departments');
     return this.orgService.createDepartment(dto);
+  }
+
+  @Patch('departments/:id')
+  @ApiOperation({ summary: 'Update a department (Admin only)' })
+  @ApiMessage('Department updated successfully')
+  async updateDepartment(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() dto: UpdateDepartmentDto,
+  ) {
+    assertAdminRequest(req, 'update departments');
+    return this.orgService.updateDepartment(id, dto);
+  }
+
+  @Delete('departments/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete an empty department (Admin only)' })
+  @ApiMessage('Department removed successfully')
+  async deleteDepartment(@Req() req: Request, @Param('id') id: string) {
+    assertAdminRequest(req, 'remove departments');
+    return this.orgService.deleteDepartment(id);
   }
 
   @Get('designations')

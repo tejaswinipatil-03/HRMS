@@ -16,6 +16,8 @@ import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import useMediaQuery from '@mui/material/useMediaQuery';
+import { useTheme } from '@mui/material/styles';
 import SendIcon from '@mui/icons-material/Send';
 import CampaignIcon from '@mui/icons-material/Campaign';
 import PersonIcon from '@mui/icons-material/Person';
@@ -24,6 +26,8 @@ import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import { NOTIFICATION_TYPES, type NotificationType } from '../types/notification';
 import { sendNotification } from '../services/notificationService';
 import { fetchEmployees } from '../../../services/employeeService';
+import { fetchOffices } from '../../../features/geofence/services/geofenceService';
+import { filterEmployeesForViewerScope, resolveHrAssignedOffices } from '../../../utils/officeJurisdiction';
 import { api } from '../../../api/client';
 import { useAuth } from '../../../context/AuthContext';
 
@@ -48,8 +52,12 @@ interface Props {
 }
 
 export function SendNotificationDialog({ open, onClose, onNotificationSent }: Props) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const { user: currentUser } = useAuth();
   const [targetMode, setTargetMode] = useState<TargetDeliveryMode>('BROADCAST');
+  const [isScopedHr, setIsScopedHr] = useState(false);
+  const [jurisdictionLabel, setJurisdictionLabel] = useState<string | null>(null);
   const [directory, setDirectory] = useState<DirectoryRecipient[]>([]);
   const [loadingDirectory, setLoadingDirectory] = useState(false);
   const [selectedRecipient, setSelectedRecipient] = useState<DirectoryRecipient | null>(null);
@@ -72,15 +80,29 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
     Promise.allSettled([
       fetchEmployees({ all: true }),
       api.get<Array<{ id: string; email: string; fullName?: string; username?: string; role?: string; roles?: string[] }>>('/auth/users'),
+      fetchOffices({ summary: true }),
     ])
-      .then(([empResult, authResult]) => {
+      .then(async ([empResult, authResult, officeResult]) => {
         if (!active) return;
+
+        const offices = officeResult.status === 'fulfilled' ? officeResult.value ?? [] : [];
+        const hrScope = await resolveHrAssignedOffices(currentUser, offices as any);
+        if (!active) return;
+        const scopedHr = (currentUser?.appRole === 'HR' || currentUser?.appRole === 'MANAGER') && hrScope.isScoped;
+        setIsScopedHr(scopedHr);
+        setJurisdictionLabel(scopedHr ? hrScope.jurisdictionLabel : null);
+        if (scopedHr) {
+          setTargetMode((prev) => (prev === 'BROADCAST' || prev === 'HR' ? 'SPECIFIC' : prev));
+        }
 
         const options: DirectoryRecipient[] = [];
 
-        // 1. Process Employees
+        // 1. Process Employees (office-scoped for HR; direct-reports-scoped for Manager)
         if (empResult.status === 'fulfilled' && empResult.value?.data) {
-          for (const emp of empResult.value.data) {
+          const visibleEmps = scopedHr
+            ? filterEmployeesForViewerScope(empResult.value.data, hrScope)
+            : empResult.value.data;
+          for (const emp of visibleEmps) {
             const isHr = Boolean(
               emp.isHr ||
               emp.department?.name?.toUpperCase().includes('HUMAN') ||
@@ -126,13 +148,14 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
           });
         }
 
-        // 3. Process extra Auth users (e.g. specialized HR or Admin users not in employees table)
+        // 3. Process extra Auth users (for Admins, or Admin portal accounts for scoped HR)
         if (authResult.status === 'fulfilled' && Array.isArray(authResult.value.data)) {
           for (const u of authResult.value.data) {
             const emailLower = (u.email || '').toLowerCase();
             const exists = options.some((o) => o.email.toLowerCase() === emailLower);
             if (!exists && emailLower) {
               const isAdmin = emailLower.includes('admin') || (u.roles && u.roles.some((r) => r.includes('ADMIN')));
+              if (scopedHr && !isAdmin) continue;
               const isHr = emailLower.includes('hr');
               const role: 'ADMIN' | 'HR' | 'EMPLOYEE' = isAdmin ? 'ADMIN' : isHr ? 'HR' : 'EMPLOYEE';
               const cleanCode = isAdmin ? 'ADMIN' : isHr ? 'HR-PORTAL' : (u.username || 'AUTH-USER');
@@ -161,7 +184,7 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, currentUser]);
 
   const handleTargetModeChange = (mode: TargetDeliveryMode) => {
     setTargetMode(mode);
@@ -280,7 +303,7 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
       setBody('');
       setMetadataStr('');
       setSelectedRecipient(null);
-      setTargetMode('BROADCAST');
+      setTargetMode(isScopedHr ? 'SPECIFIC' : 'BROADCAST');
       onNotificationSent();
       onClose();
     } catch {
@@ -291,7 +314,7 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth fullScreen={isMobile}>
       <form onSubmit={handleSend} noValidate>
         <DialogTitle sx={{ fontWeight: 800, pb: 1 }}>Dispatch Notification / Alert</DialogTitle>
         <DialogContent sx={{ pt: 1 }}>
@@ -309,30 +332,34 @@ export function SendNotificationDialog({ open, onClose, onNotificationSent }: Pr
             {/* Delivery Target Selector (4 Options) */}
             <Box>
               <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, mb: 1, display: 'block', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Delivery Audience
+                Delivery Audience {jurisdictionLabel ? `(${jurisdictionLabel})` : ''}
               </Typography>
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: '1fr 1fr 1fr 1fr' }, gap: 1 }}>
-                <Button
-                  type="button"
-                  variant={targetMode === 'BROADCAST' ? 'contained' : 'outlined'}
-                  size="small"
-                  startIcon={<CampaignIcon />}
-                  onClick={() => handleTargetModeChange('BROADCAST')}
-                  sx={{ textTransform: 'none', fontWeight: 700, py: 1 }}
-                >
-                  All Staff
-                </Button>
-                <Button
-                  type="button"
-                  variant={targetMode === 'HR' ? 'contained' : 'outlined'}
-                  size="small"
-                  color="secondary"
-                  startIcon={<SupervisorAccountIcon />}
-                  onClick={() => handleTargetModeChange('HR')}
-                  sx={{ textTransform: 'none', fontWeight: 700, py: 1 }}
-                >
-                  All HR
-                </Button>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: isScopedHr ? '1fr 1fr' : '1fr 1fr 1fr 1fr' }, gap: 1 }}>
+                {!isScopedHr && (
+                  <Button
+                    type="button"
+                    variant={targetMode === 'BROADCAST' ? 'contained' : 'outlined'}
+                    size="small"
+                    startIcon={<CampaignIcon />}
+                    onClick={() => handleTargetModeChange('BROADCAST')}
+                    sx={{ textTransform: 'none', fontWeight: 700, py: 1 }}
+                  >
+                    All Staff
+                  </Button>
+                )}
+                {!isScopedHr && (
+                  <Button
+                    type="button"
+                    variant={targetMode === 'HR' ? 'contained' : 'outlined'}
+                    size="small"
+                    color="secondary"
+                    startIcon={<SupervisorAccountIcon />}
+                    onClick={() => handleTargetModeChange('HR')}
+                    sx={{ textTransform: 'none', fontWeight: 700, py: 1 }}
+                  >
+                    All HR
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant={targetMode === 'ADMIN' ? 'contained' : 'outlined'}

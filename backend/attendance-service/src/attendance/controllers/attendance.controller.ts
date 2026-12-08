@@ -5,6 +5,7 @@ import { CheckInDto } from '../dto/check-in.dto';
 import { CheckOutDto } from '../dto/check-out.dto';
 import { GeofenceExitDto } from '../dto/geofence-exit.dto';
 import { GeofenceReturnDto } from '../dto/geofence-return.dto';
+import { HeartbeatDto } from '../dto/heartbeat.dto';
 import { SyncDto } from '../dto/sync.dto';
 import { HistoryQueryDto } from '../dto/history-query.dto';
 import { ApiMessage } from '../../common/decorators/api-message.decorator';
@@ -36,7 +37,18 @@ export class AttendanceController {
   @HttpCode(HttpStatus.OK)
   @ApiMessage('Geofence exit recorded')
   async geofenceExit(@CurrentEmployee() employee: EmployeeAuthContext, @Body() dto: GeofenceExitDto) {
-    const result = await this.attendanceService.geofenceExit(employee.employeeId, dto);
+    let effectiveTime = new Date();
+    if (dto.location?.timestamp) {
+      const parsed = new Date(dto.location.timestamp);
+      if (!isNaN(parsed.getTime())) {
+        const now = new Date();
+        // Allow up to 1 minute in the future for clock skew
+        if (parsed.getTime() <= now.getTime() + 60_000) {
+          effectiveTime = parsed;
+        }
+      }
+    }
+    const result = await this.attendanceService.geofenceExit(employee.employeeId, dto, effectiveTime);
     return result.session;
   }
 
@@ -44,8 +56,25 @@ export class AttendanceController {
   @HttpCode(HttpStatus.OK)
   @ApiMessage('Geofence return recorded')
   async geofenceReturn(@CurrentEmployee() employee: EmployeeAuthContext, @Body() dto: GeofenceReturnDto) {
-    const result = await this.attendanceService.geofenceReturn(employee.employeeId, dto);
+    let effectiveTime = new Date();
+    if (dto.location?.timestamp) {
+      const parsed = new Date(dto.location.timestamp);
+      if (!isNaN(parsed.getTime())) {
+        const now = new Date();
+        if (parsed.getTime() <= now.getTime() + 60_000) {
+          effectiveTime = parsed;
+        }
+      }
+    }
+    const result = await this.attendanceService.geofenceReturn(employee.employeeId, dto, effectiveTime);
     return result.session;
+  }
+
+  @Post('heartbeat')
+  @HttpCode(HttpStatus.OK)
+  @ApiMessage('Attendance heartbeat processed')
+  async heartbeat(@CurrentEmployee() employee: EmployeeAuthContext, @Body() dto: HeartbeatDto) {
+    return this.attendanceService.recordHeartbeat(employee.employeeId, dto, new Date());
   }
 
   @Post('sync')

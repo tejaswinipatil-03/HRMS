@@ -78,6 +78,7 @@ export const HrWorkforceDistributionChart: React.FC<HrWorkforceDistributionChart
   const workingCount = Math.max(0, metrics.working);
   const checkedOutCount = Math.max(0, metrics.checkedOut + (metrics.autoCheckout || 0));
   const pausedCount = Math.max(0, metrics.paused);
+  const onLeaveCount = Math.max(0, metrics.onLeave || 0);
 
   // Define segments for the donut chart based on current viewMode
   const donutSlices = useMemo(() => {
@@ -145,6 +146,17 @@ export const HrWorkforceDistributionChart: React.FC<HrWorkforceDistributionChart
       });
     }
 
+    if (onLeaveCount > 0) {
+      slices.push({
+        id: 'on-leave',
+        tabId: 'on-leave',
+        label: 'On Leave',
+        count: onLeaveCount,
+        color: '#6366f1', // Indigo
+        percentage: Math.round((onLeaveCount / total) * 100),
+      });
+    }
+
     slices.push({
       id: 'absent',
       tabId: 'absent',
@@ -155,7 +167,7 @@ export const HrWorkforceDistributionChart: React.FC<HrWorkforceDistributionChart
     });
 
     return slices.filter((s) => s.count > 0);
-  }, [total, presentCount, absentCount, workingCount, checkedOutCount, pausedCount, viewMode]);
+  }, [total, presentCount, absentCount, workingCount, checkedOutCount, pausedCount, onLeaveCount, viewMode]);
 
   // Slices with computed arc angles
   const arcSegments = useMemo(() => {

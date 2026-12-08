@@ -56,6 +56,7 @@ model Employee {
   isOnboarded               Boolean                    @default(false) @map("is_onboarded")
   departmentId               String?                    @map("department_id")
   designationId              String?                    @map("designation_id")
+  managerId                  String?                    @map("manager_id")
   employmentStatus           EmploymentStatus           @default(ACTIVE) @map("employment_status")
   dateOfJoining              DateTime                   @default(now()) @map("date_of_joining")
   createdAt                  DateTime                   @default(now()) @map("created_at")
@@ -63,9 +64,12 @@ model Employee {
   assignments                EmployeeOfficeAssignment[]
   department                 Department?                @relation(fields: [departmentId], references: [id])
   designation                Designation?               @relation(fields: [designationId], references: [id])
+  manager                    Employee?                  @relation("EmployeeManager", fields: [managerId], references: [id], onDelete: SetNull)
+  subordinates               Employee[]                 @relation("EmployeeManager")
 
   @@index([departmentId])
   @@index([designationId])
+  @@index([managerId])
   @@index([employmentStatus])
   @@map("employees")
 }

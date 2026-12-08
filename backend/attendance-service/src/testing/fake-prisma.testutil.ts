@@ -137,9 +137,15 @@ export class FakePrismaService {
     },
     count: async ({ where }: { where?: Where } = {}) =>
       this.sessions.filter((s) => matchesWhere(s, where)).length,
+    update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      const record = this.sessions.find((s) => s.id === where.id);
+      if (!record) throw new Error('AttendanceSession not found');
+      Object.assign(record, data, { updatedAt: data.updatedAt ?? new Date() });
+      return { ...record };
+    },
     updateMany: async ({ where, data }: { where: Where; data: Record<string, unknown> }) => {
       const matches = this.sessions.filter((s) => matchesWhere(s, where));
-      for (const m of matches) Object.assign(m, data, { updatedAt: new Date() });
+      for (const m of matches) Object.assign(m, data, { updatedAt: data.updatedAt ?? new Date() });
       return { count: matches.length };
     },
   };

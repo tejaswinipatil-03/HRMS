@@ -11,9 +11,8 @@ export GATEWAY_SHARED_SECRET="${GATEWAY_SHARED_SECRET:-render-default-gateway-sh
 
 # 2. Configure dedicated database URLs for each microservice
 if [ -n "$DATABASE_URL" ]; then
-  if echo "$DATABASE_URL" | grep -q "railway.internal"; then
-    echo "⚠️  WARNING: DATABASE_URL contains 'railway.internal'. This internal hostname only works within Railway's private network and CANNOT be accessed from Render. Please use Railway's public TCP Proxy URL (e.g., mysql://...proxy.rlwy.net:PORT/dbname) in Render environment variables."
-  fi
+  if echo "$DATABASE_URL" | grep -q "internal"; then
+    echo "⚠️  WARNING: DATABASE_URL contains . "
 
   # Strip any existing database name from end of DATABASE_URL
   BASE_URL=$(echo "$DATABASE_URL" | sed -E 's|/[a-zA-Z0-9_\-]+(\?.*)?$||')

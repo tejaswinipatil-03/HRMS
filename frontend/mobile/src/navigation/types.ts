@@ -10,6 +10,7 @@ export type RootStackParamList = {
   Notifications: undefined;
   MsgToHr: undefined;
   MyAttendance: undefined;
+  LeaveManagement: undefined;
 };
 
 // Makes useNavigation() / navigate() type-safe everywhere without extra generics.

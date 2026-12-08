@@ -23,6 +23,7 @@ import AlarmIcon from '@mui/icons-material/Alarm';
 import type { AttendanceSession } from '../types/attendance';
 import type { Employee } from '../../../types/employee';
 import { downloadCsv } from '../utils/csvExport';
+import { aggregateSessionsByEmployeeDay, buildEmployeeLookup } from '../utils/sessionAggregation';
 
 interface LateArrivalReportProps {
   open: boolean;
@@ -47,39 +48,33 @@ export function LateArrivalReport({
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
-  const empMap = useMemo(() => {
-    const map = new Map<string, Employee>();
-    for (const e of employees) {
-      if (e.id) map.set(e.id, e);
-      if (e.employeeCode) map.set(e.employeeCode, e);
-    }
-    return map;
-  }, [employees]);
+  const empMap = useMemo(() => buildEmployeeLookup(employees), [employees]);
 
-  // Filter late sessions within date range
-  const lateSessions = useMemo(() => {
-    return sessions.filter((s) => {
-      if (s.checkInStatus !== 'LATE') return false;
-      if (startDate && s.attendanceDate < startDate) return false;
-      if (endDate && s.attendanceDate > endDate) return false;
+  // Aggregate by (employee, date) and check ONLY the first session of each day for LATE arrival
+  const lateDays = useMemo(() => {
+    const daily = aggregateSessionsByEmployeeDay(sessions, employees);
+    return daily.filter((d) => {
+      if (d.firstCheckInStatus !== 'LATE') return false;
+      if (startDate && d.attendanceDate < startDate) return false;
+      if (endDate && d.attendanceDate > endDate) return false;
       return true;
     });
-  }, [sessions, startDate, endDate]);
+  }, [sessions, employees, startDate, endDate]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return lateSessions;
-    return lateSessions.filter((s) => {
-      const emp = empMap.get(s.employeeId);
+    if (!q) return lateDays;
+    return lateDays.filter((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}`.toLowerCase() : '';
-      const code = (emp?.employeeCode || s.employeeId).toLowerCase();
+      const code = (emp?.employeeCode || d.canonicalEmployeeId).toLowerCase();
       const dept = (emp?.department?.name || '').toLowerCase();
       return name.includes(q) || code.includes(q) || dept.includes(q);
     });
-  }, [lateSessions, search, empMap]);
+  }, [lateDays, search, empMap]);
 
   const totalLate = filteredRows.length;
-  const distinctEmployees = new Set(filteredRows.map((s) => s.employeeId)).size;
+  const distinctEmployees = new Set(filteredRows.map((d) => d.canonicalEmployeeId)).size;
 
   const handleExport = () => {
     const headers = [
@@ -87,18 +82,18 @@ export function LateArrivalReport({
       'Employee Name',
       'Department',
       'Attendance Date',
-      'Check-In Time',
+      'First Check-In Time',
       'Grace Period Deadline',
       'Status',
     ];
-    const rows = filteredRows.map((s) => {
-      const emp = empMap.get(s.employeeId);
+    const rows = filteredRows.map((d) => {
+      const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
       const name = emp ? `${emp.firstName} ${emp.lastName}` : 'N/A';
-      const code = emp?.employeeCode || s.employeeId;
+      const code = emp?.employeeCode || d.canonicalEmployeeId;
       const dept = emp?.department?.name || 'General';
-      const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString() : 'N/A';
-      const graceTime = s.currentGraceDeadline ? new Date(s.currentGraceDeadline).toLocaleTimeString() : 'N/A';
-      return [code, name, dept, s.attendanceDate, checkInTime, graceTime, s.checkInStatus];
+      const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString() : 'N/A';
+      const graceTime = d.firstGraceDeadline ? new Date(d.firstGraceDeadline).toLocaleTimeString() : 'N/A';
+      return [code, name, dept, d.attendanceDate, checkInTime, graceTime, d.firstCheckInStatus];
     });
     downloadCsv(`late_arrival_report_${startDate}_to_${endDate}`, headers, rows);
   };
@@ -124,7 +119,7 @@ export function LateArrivalReport({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         {/* Filters & Range */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -184,18 +179,18 @@ export function LateArrivalReport({
               ) : (
                 filteredRows
                   .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
-                  .map((s) => {
-                    const emp = empMap.get(s.employeeId);
-                    const name = emp ? `${emp.firstName} ${emp.lastName}` : s.employeeId;
-                    const code = emp?.employeeCode || s.employeeId;
+                  .map((d) => {
+                    const emp = empMap.get(d.employeeId) || empMap.get(d.canonicalEmployeeId);
+                    const name = emp ? `${emp.firstName} ${emp.lastName}` : d.canonicalEmployeeId;
+                    const code = emp?.employeeCode || d.canonicalEmployeeId;
                     const dept = emp?.department?.name || 'General';
-                    const checkInTime = s.checkInAt ? new Date(s.checkInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
-                    const graceTime = s.currentGraceDeadline
-                      ? new Date(s.currentGraceDeadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    const checkInTime = d.firstCheckInAt ? new Date(d.firstCheckInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+                    const graceTime = d.firstGraceDeadline
+                      ? new Date(d.firstGraceDeadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                       : '—';
 
                     return (
-                      <TableRow key={s.id} hover>
+                      <TableRow key={d.key} hover>
                         <TableCell>
                           <Typography variant="body2" sx={{ fontWeight: 600 }}>
                             {name}
@@ -205,7 +200,7 @@ export function LateArrivalReport({
                           </Typography>
                         </TableCell>
                         <TableCell>{dept}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{s.attendanceDate}</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>{d.attendanceDate}</TableCell>
                         <TableCell sx={{ color: 'warning.dark', fontWeight: 700 }}>{checkInTime}</TableCell>
                         <TableCell color="text.secondary">{graceTime}</TableCell>
                         <TableCell>

@@ -13,6 +13,7 @@ import {
   fetchUnreadCount,
 } from '../features/notifications/services/notificationService';
 import type { AppNotification } from '../features/notifications/types/notification';
+import { isNotificationVisibleToUser } from '../features/notifications/utils/visibility';
 import { PATHS } from '../routes/paths';
 
 interface NotificationContextValue {
@@ -37,6 +38,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     if (!user) return '';
     if (user.appRole === 'ADMIN') return 'ADMIN';
     if (user.appRole === 'HR') return 'HR';
+    if (user.appRole === 'MANAGER') return user.username || user.email || 'MANAGER';
     return user.username || user.email || 'USER';
   }, [user]);
 
@@ -100,10 +102,26 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         recipientIdentifier,
         (newNotif) => {
           if (!isMounted) return;
+          const isEntryLeave = [
+            'CHECKIN_CONFIRMATION',
+            'CHECKOUT_CONFIRMATION',
+            'GEOFENCE_EXIT_WARNING',
+            'GEOFENCE_RETURN',
+          ].includes(newNotif.type);
+          const isStaff = user?.appRole === 'ADMIN' || user?.appRole === 'HR';
+
+          if (!isEntryLeave && !isNotificationVisibleToUser(newNotif, user)) {
+            return;
+          }
+
           // Increment count immediately in real time
           setUnreadCount((prev) => prev + 1);
           setLatestNotification(newNotif);
-          setToastNotification(newNotif);
+
+          // For HR and Admin, entry/leave telemetry updates dashboards without disruptive popup toasts
+          if (!isStaff || !isEntryLeave) {
+            setToastNotification(newNotif);
+          }
 
           // Also trigger server count sync in background to confirm exact count
           setTimeout(() => {
@@ -114,6 +132,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           // Reconnect logic handled automatically by EventSource
         },
         user.email,
+        user.appRole || undefined,
       );
       eventSourceRef.current = eventSource;
     } catch (err) {

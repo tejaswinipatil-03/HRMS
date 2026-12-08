@@ -75,7 +75,7 @@ export function EmployeeReportSelector({
         </IconButton>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 3 }}>
+      <DialogContent dividers sx={{ p: 3 }}>
         <TextField
           fullWidth
           placeholder="Search by name, employee code, department..."

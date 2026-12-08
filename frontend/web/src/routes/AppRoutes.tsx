@@ -16,6 +16,7 @@ const UnauthorizedPage = lazy(() => import('../pages/UnauthorizedPage'));
 const EmployeeListPage = lazy(() => import('../features/employees/pages/EmployeeListPage'));
 const EmployeeDetailsPage = lazy(() => import('../features/employees/pages/EmployeeDetailsPage'));
 const AddEmployeePage = lazy(() => import('../features/employees/pages/AddEmployeePage'));
+const DepartmentManagementPage = lazy(() => import('../features/employees/pages/DepartmentManagementPage'));
 const EditEmployeePage = lazy(() => import('../features/employees/pages/EditEmployeePage'));
 const EmployeeImportPage = lazy(() => import('../features/employees/pages/EmployeeImportPage'));
 const AttendanceDashboardPage = lazy(() => import('../features/attendance/pages/AttendanceDashboardPage'));
@@ -27,6 +28,8 @@ const AddOfficePage = lazy(() => import('../features/geofence/pages/AddOfficePag
 const EditOfficePolygonPage = lazy(() => import('../features/geofence/pages/EditOfficePolygonPage'));
 const NotificationListPage = lazy(() => import('../features/notifications/pages/NotificationListPage'));
 const NotificationHistoryPage = lazy(() => import('../features/notifications/pages/NotificationHistoryPage'));
+const ApprovalsInboxPage = lazy(() => import('../features/leave/pages/ApprovalsInboxPage'));
+const LeaveManagementPage = lazy(() => import('../features/leave/pages/LeaveManagementPage'));
 
 /** "/" and any unknown URL: send the user wherever they belong. */
 function HomeRedirect() {
@@ -60,30 +63,36 @@ export function AppRoutes() {
           <Route path={PATHS.attendanceDetailsPattern} element={<AttendanceDetailsPage />} />
         </Route>
 
-        {/* Notifications accessible to all authenticated roles (Admin, HR, Employee) */}
-        <Route element={<RoleBasedRoute allowedRoles={['ADMIN', 'HR', 'EMPLOYEE']} />}>
+        {/* Notifications accessible to all authenticated roles (Admin, HR, Manager, Employee) */}
+        <Route element={<RoleBasedRoute allowedRoles={['ADMIN', 'HR', 'MANAGER', 'EMPLOYEE']} />}>
           <Route path={PATHS.notifications} element={<NotificationListPage />} />
           <Route path={PATHS.notificationHistory} element={<NotificationHistoryPage />} />
         </Route>
 
-        {/* Management routes accessible to Admin and HR */}
-        <Route element={<RoleBasedRoute allowedRoles={['ADMIN', 'HR']} />}>
+        {/* Read/directory routes accessible to Admin, HR, and Manager */}
+        <Route element={<RoleBasedRoute allowedRoles={['ADMIN', 'HR', 'MANAGER']} />}>
           <Route path={PATHS.employees} element={<EmployeeListPage />} />
           <Route path={PATHS.employeeDetailsPattern} element={<EmployeeDetailsPage />} />
-          <Route path={PATHS.editEmployeePattern} element={<EditEmployeePage />} />
           <Route path={PATHS.attendanceReports} element={<AttendanceReportsPage />} />
         </Route>
 
-        {/* HR & Management Dashboard routes */}
-        <Route element={<RoleBasedRoute allowedRoles={['HR', 'ADMIN']} />}>
-          <Route path={PATHS.hr} element={<HrHomePage />} />
-          <Route path={PATHS.hrEmployeeReportPattern} element={<HrEmployeeReportPage />} />
+        {/* Employee editing restricted to Admin and office-scoped HR (Managers are view-only on profiles) */}
+        <Route element={<RoleBasedRoute allowedRoles={['ADMIN', 'HR']} />}>
+          <Route path={PATHS.editEmployeePattern} element={<EditEmployeePage />} />
         </Route>
 
+        {/* HR & Manager Operational Dashboard, Leave & Approvals routes */}
+        <Route element={<RoleBasedRoute allowedRoles={['HR', 'ADMIN', 'MANAGER']} />}>
+          <Route path={PATHS.hr} element={<HrHomePage />} />
+          <Route path={PATHS.hrEmployeeReportPattern} element={<HrEmployeeReportPage />} />
+          <Route path={PATHS.approvals} element={<ApprovalsInboxPage />} />
+          <Route path={PATHS.leaveManagement} element={<LeaveManagementPage />} />
+        </Route>
 
-        {/* ADMIN-only routes (Geofences & Office setup, Employee creation, bulk import) */}
+        {/* ADMIN-only routes (Departments, Geofences & Office setup, Employee creation, bulk import) */}
         <Route element={<RoleBasedRoute allowedRoles={['ADMIN']} />}>
           <Route path={PATHS.admin} element={<AdminHomePage />} />
+          <Route path={PATHS.departments} element={<DepartmentManagementPage />} />
           <Route path={PATHS.addEmployee} element={<AddEmployeePage />} />
           <Route path={PATHS.importEmployees} element={<EmployeeImportPage />} />
           <Route path={PATHS.geofences} element={<GeofenceListPage />} />

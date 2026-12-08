@@ -42,6 +42,8 @@ export async function fetchEmployees(query: EmployeeListQuery = {}): Promise<Pag
   if (query.roleId) params.roleId = query.roleId;
   if (query.status) params.status = query.status;
   if (query.officeId) params.officeId = query.officeId;
+  if (query.managerId) params.managerId = query.managerId;
+  if (query.role) params.role = query.role;
   if (query.all) params.all = true;
 
   const response = await api.get<any>(`${EMPLOYEE_API_URL}/employees`, { params });
@@ -252,6 +254,8 @@ export async function createEmployee(payload: CreateEmployeePayload): Promise<Em
   if (payload.userId) {
     cleanPayload.userId = payload.userId;
   }
+  if (payload.departmentId) cleanPayload.departmentId = payload.departmentId;
+  if (payload.managerId) cleanPayload.managerId = payload.managerId;
   if (payload.hrWebEmail?.trim()) {
     cleanPayload.hrWebEmail = payload.hrWebEmail.trim().toLowerCase();
   }
@@ -317,6 +321,7 @@ export async function updateEmployee(id: string, payload: UpdateEmployeePayload)
   }
   if (payload.jobTitle !== undefined) cleanPayload.jobTitle = payload.jobTitle.trim();
   if (payload.departmentId !== undefined) cleanPayload.departmentId = payload.departmentId;
+  if (payload.managerId !== undefined) cleanPayload.managerId = payload.managerId || '';
   if (payload.roleId !== undefined) cleanPayload.roleId = payload.roleId;
   if (payload.dateOfJoining !== undefined) cleanPayload.dateOfJoining = payload.dateOfJoining;
   if (payload.officeLocationId !== undefined) {
@@ -363,6 +368,36 @@ export async function changeEmployeeStatus(
  */
 export async function fetchActiveDepartments(): Promise<Department[]> {
   const response = await api.get<any>(`${EMPLOYEE_API_URL}/departments`);
+  const raw = response.data?.data ?? response.data;
+  return Array.isArray(raw) ? raw : (raw?.items || []);
+}
+
+export async function createDepartment(payload: {
+  code: string;
+  name: string;
+  description?: string;
+}): Promise<Department> {
+  const response = await api.post<any>(`${EMPLOYEE_API_URL}/departments`, payload);
+  return response.data?.data ?? response.data;
+}
+
+export async function updateDepartment(
+  id: string,
+  payload: { code?: string; name?: string; description?: string },
+): Promise<Department> {
+  const response = await api.patch<any>(`${EMPLOYEE_API_URL}/departments/${encodeURIComponent(id)}`, payload);
+  return response.data?.data ?? response.data;
+}
+
+export async function deleteDepartment(id: string): Promise<{ success: boolean; message?: string }> {
+  const response = await api.delete<any>(`${EMPLOYEE_API_URL}/departments/${encodeURIComponent(id)}`);
+  return response.data?.data ?? response.data;
+}
+
+export async function fetchManagers(departmentId?: string): Promise<Employee[]> {
+  const params: Record<string, string> = {};
+  if (departmentId) params.departmentId = departmentId;
+  const response = await api.get<any>(`${EMPLOYEE_API_URL}/employees/managers`, { params });
   const raw = response.data?.data ?? response.data;
   return Array.isArray(raw) ? raw : (raw?.items || []);
 }
@@ -442,7 +477,15 @@ export async function resendCredentials(
       } else {
         // If user didn't exist in auth-service yet, provision them now with this password
         const username = emp.employeeCode.toLowerCase().replace(/[^a-zA-Z0-9._-]/g, '_');
-        const role = emp.role?.name === 'HR_ADMIN' || emp.email.includes('.hr@') ? 'HR_ADMIN' : 'EMPLOYEE';
+        const roleUpper = (emp.role?.name || '').toUpperCase();
+        const role =
+          roleUpper === 'SUPER_ADMIN'
+            ? 'SUPER_ADMIN'
+            : roleUpper === 'HR_ADMIN' || emp.email.includes('.hr@')
+            ? 'HR_ADMIN'
+            : roleUpper === 'MANAGER'
+            ? 'MANAGER'
+            : 'EMPLOYEE';
         await api.post('/auth/users', {
           username,
           email: emp.email,

@@ -27,6 +27,18 @@ export function NotificationTypeBadge({ type }: Props) {
       return <Chip label="Special Hours Approved" color="success" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
     case 'SPECIAL_CONDITION_REJECTED':
       return <Chip label="Special Hours Rejected" color="error" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'LEAVE_REQUESTED':
+      return <Chip label="Leave Request" color="warning" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'LEAVE_APPROVED':
+      return <Chip label="Leave Approved" color="success" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'LEAVE_REJECTED':
+      return <Chip label="Leave Rejected" color="error" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'COMP_OFF_REQUESTED':
+      return <Chip label="Comp-Off Request" color="info" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'COMP_OFF_APPROVED':
+      return <Chip label="Comp-Off Approved" color="success" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
+    case 'COMP_OFF_REJECTED':
+      return <Chip label="Comp-Off Rejected" color="error" size="small" variant="filled" sx={{ fontWeight: 700 }} />;
     case 'SYSTEM_ALERT':
     default:
       return <Chip label={type.replace(/_/g, ' ')} color="primary" size="small" variant="outlined" sx={{ fontWeight: 600 }} />;

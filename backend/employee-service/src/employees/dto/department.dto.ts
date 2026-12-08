@@ -20,3 +20,23 @@ export class CreateDepartmentDto {
   @MaxLength(255)
   description?: string;
 }
+
+export class UpdateDepartmentDto {
+  @ApiPropertyOptional({ example: 'FIN', description: 'Unique department code' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  code?: string;
+
+  @ApiPropertyOptional({ example: 'Finance & Accounts' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  name?: string;
+
+  @ApiPropertyOptional({ example: 'Updated department description' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  description?: string;
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { Suspense, lazy, useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -14,7 +14,7 @@ import { fetchCompanyAttendanceHistory } from '../services/attendanceService';
 import { fetchEmployees } from '../../../services/employeeService';
 import { fetchOffices } from '../../geofence/services/geofenceService';
 import {
-  isEmployeeInAnyOffice,
+  filterEmployeesForViewerScope,
   resolveHrAssignedOffices,
 } from '../../../utils/officeJurisdiction';
 import type { AttendanceSession } from '../types/attendance';
@@ -25,17 +25,40 @@ import type { Office } from '../../geofence/types/geofence';
 import { ReportStatCards } from '../components/ReportStatCards';
 import { ReportTypeGrid } from '../components/ReportTypeGrid';
 
-// Report Dialogs
-import { DailyAttendanceReport } from '../components/DailyAttendanceReport';
-import { MonthlyAttendanceReport } from '../components/MonthlyAttendanceReport';
-import { EmployeeReportSelector } from '../components/EmployeeReportSelector';
-import { LateArrivalReport } from '../components/LateArrivalReport';
-import { EarlyCheckoutReport } from '../components/EarlyCheckoutReport';
-import { PausedTimeReport } from '../components/PausedTimeReport';
-import { GeofenceViolationReport } from '../components/GeofenceViolationReport';
-import { AutoCheckoutReport } from '../components/AutoCheckoutReport';
-import { LocationActivityReport } from '../components/LocationActivityReport';
-import { DeactivatedEmployeesReport } from '../components/DeactivatedEmployeesReport';
+// Lazy-loaded Report Dialogs (shrinking initial bundle parse/load cost)
+const DailyAttendanceReport = lazy(() =>
+  import('../components/DailyAttendanceReport').then((m) => ({ default: m.DailyAttendanceReport })),
+);
+const MonthlyAttendanceReport = lazy(() =>
+  import('../components/MonthlyAttendanceReport').then((m) => ({ default: m.MonthlyAttendanceReport })),
+);
+const EmployeeReportSelector = lazy(() =>
+  import('../components/EmployeeReportSelector').then((m) => ({ default: m.EmployeeReportSelector })),
+);
+const LateArrivalReport = lazy(() =>
+  import('../components/LateArrivalReport').then((m) => ({ default: m.LateArrivalReport })),
+);
+const EarlyCheckoutReport = lazy(() =>
+  import('../components/EarlyCheckoutReport').then((m) => ({ default: m.EarlyCheckoutReport })),
+);
+const PausedTimeReport = lazy(() =>
+  import('../components/PausedTimeReport').then((m) => ({ default: m.PausedTimeReport })),
+);
+const GeofenceViolationReport = lazy(() =>
+  import('../components/GeofenceViolationReport').then((m) => ({ default: m.GeofenceViolationReport })),
+);
+const AutoCheckoutReport = lazy(() =>
+  import('../components/AutoCheckoutReport').then((m) => ({ default: m.AutoCheckoutReport })),
+);
+const LocationActivityReport = lazy(() =>
+  import('../components/LocationActivityReport').then((m) => ({ default: m.LocationActivityReport })),
+);
+const DeactivatedEmployeesReport = lazy(() =>
+  import('../components/DeactivatedEmployeesReport').then((m) => ({ default: m.DeactivatedEmployeesReport })),
+);
+const LeaveSummaryReport = lazy(() =>
+  import('../components/LeaveSummaryReport').then((m) => ({ default: m.LeaveSummaryReport })),
+);
 
 function getThisMonthDateRange() {
   const now = new Date();
@@ -62,17 +85,20 @@ export default function AttendanceReportsPage() {
 
 
   const loadData = useCallback(async () => {
+    // Guard against inverted date selection
+    if (dateRange.start && dateRange.end && dateRange.start > dateRange.end) {
+      setError('Start date cannot be after end date. Please adjust the date range.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
     try {
-      const [historyRes, empRes, officeRes] = await Promise.allSettled([
-        fetchCompanyAttendanceHistory({
-          startDate: dateRange.start,
-          endDate: dateRange.end,
-        }),
+      // 1. Fetch employees and summary offices
+      const [empRes, officeRes] = await Promise.allSettled([
         fetchEmployees({ all: true }),
-        fetchOffices(),
+        fetchOffices({ summary: true }),
       ]);
 
       const loadedOffices: Office[] =
@@ -91,16 +117,18 @@ export default function AttendanceReportsPage() {
       let activeEmployees = rawEmps;
       let activeOffices = loadedOffices;
       let isScoped = false;
+      let scopedOfficeIds: string | undefined = undefined;
 
-      if (user?.appRole === 'HR') {
-        const hrScope = await resolveHrAssignedOffices(user, loadedOffices);
-        if (hrScope.isScoped && hrScope.assignedOffices.length > 0) {
+      if (user?.appRole === 'HR' || user?.appRole === 'MANAGER') {
+        const scope = await resolveHrAssignedOffices(user, loadedOffices);
+        if (scope.isScoped) {
           isScoped = true;
-          activeEmployees = rawEmps.filter((emp) =>
-            isEmployeeInAnyOffice(emp, hrScope.assignedOffices)
-          );
-          activeOffices = hrScope.assignedOffices;
-          setJurisdictionLabel(hrScope.jurisdictionLabel);
+          activeEmployees = filterEmployeesForViewerScope(rawEmps, scope);
+          activeOffices = scope.assignedOffices;
+          if (scope.scopeType === 'HR_OFFICE' && scope.assignedOffices.length > 0) {
+            scopedOfficeIds = scope.assignedOffices.map((o) => o.id).join(',');
+          }
+          setJurisdictionLabel(scope.jurisdictionLabel);
         } else {
           setJurisdictionLabel('');
         }
@@ -111,23 +139,21 @@ export default function AttendanceReportsPage() {
       setEmployees(activeEmployees);
       setOffices(activeOffices);
 
-      if (historyRes.status === 'fulfilled') {
-        const allSessions = historyRes.value.items ?? [];
-        if (isScoped) {
-          const allowedIds = new Set(
-            activeEmployees.flatMap((e) => [e.id, e.employeeCode]).filter(Boolean)
-          );
-          setSessions(allSessions.filter((s) => allowedIds.has(s.employeeId)));
-        } else {
-          setSessions(allSessions);
-        }
+      // 2. Fetch company attendance history with server-side jurisdiction scoping
+      const historyRes = await fetchCompanyAttendanceHistory({
+        startDate: dateRange.start,
+        endDate: dateRange.end,
+        officeIds: scopedOfficeIds,
+      });
+
+      const allSessions = historyRes.items ?? [];
+      if (isScoped) {
+        const allowedIds = new Set(
+          activeEmployees.flatMap((e) => [e.id, e.employeeCode]).filter(Boolean)
+        );
+        setSessions(allSessions.filter((s) => allowedIds.has(s.employeeId)));
       } else {
-        const err = historyRes.reason;
-        const msg =
-          axios.isAxiosError(err) && err.response?.data?.message
-            ? String(err.response.data.message)
-            : 'Failed to load attendance records.';
-        setError(msg);
+        setSessions(allSessions);
       }
     } catch (err: unknown) {
       const msg =
@@ -165,10 +191,10 @@ export default function AttendanceReportsPage() {
           justifyContent: 'flex-end',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: 2,
+          gap: 1.5,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', width: { xs: '100%', sm: 'auto' } }}>
           <TextField
             label="From"
             type="date"
@@ -178,7 +204,7 @@ export default function AttendanceReportsPage() {
               setDateRange((prev) => ({ ...prev, start: e.target.value }))
             }
             slotProps={{ inputLabel: { shrink: true } }}
-            sx={{ width: 155 }}
+            sx={{ flex: { xs: '1 1 130px', sm: '0 0 auto' }, width: { sm: 155 } }}
           />
           <TextField
             label="To"
@@ -189,7 +215,7 @@ export default function AttendanceReportsPage() {
               setDateRange((prev) => ({ ...prev, end: e.target.value }))
             }
             slotProps={{ inputLabel: { shrink: true } }}
-            sx={{ width: 155 }}
+            sx={{ flex: { xs: '1 1 130px', sm: '0 0 auto' }, width: { sm: 155 } }}
           />
           <Button
             variant="outlined"
@@ -197,7 +223,7 @@ export default function AttendanceReportsPage() {
             startIcon={<RefreshIcon />}
             onClick={loadData}
             disabled={loading}
-            sx={{ borderRadius: 2 }}
+            sx={{ borderRadius: 2, width: { xs: '100%', sm: 'auto' } }}
           >
             Refresh
           </Button>
@@ -237,75 +263,96 @@ export default function AttendanceReportsPage() {
       />
 
 
-      {/* Interactive Report Dialogs */}
-      <DailyAttendanceReport
-        open={activeReport === 'daily'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <DeactivatedEmployeesReport
-        open={activeReport === 'deactivated-employees'}
-        onClose={handleCloseDialog}
-        employees={employees}
-      />
-
-      <MonthlyAttendanceReport
-        open={activeReport === 'monthly'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <EmployeeReportSelector
-        open={activeReport === 'employee'}
-        onClose={handleCloseDialog}
-        employees={employees}
-      />
-
-      <LateArrivalReport
-        open={activeReport === 'late-arrival'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <EarlyCheckoutReport
-        open={activeReport === 'early-checkout'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <PausedTimeReport
-        open={activeReport === 'paused-time'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <GeofenceViolationReport
-        open={activeReport === 'geofence-violation'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <AutoCheckoutReport
-        open={activeReport === 'auto-checkout'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-      />
-
-      <LocationActivityReport
-        open={activeReport === 'location-activity'}
-        onClose={handleCloseDialog}
-        sessions={sessions}
-        employees={employees}
-        offices={offices}
-      />
+      {/* Interactive Report Dialogs (Lazy Mounted On Demand) */}
+      <Suspense fallback={null}>
+        {activeReport === 'daily' && (
+          <DailyAttendanceReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'deactivated-employees' && (
+          <DeactivatedEmployeesReport
+            open
+            onClose={handleCloseDialog}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'monthly' && (
+          <MonthlyAttendanceReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'employee' && (
+          <EmployeeReportSelector
+            open
+            onClose={handleCloseDialog}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'late-arrival' && (
+          <LateArrivalReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'early-checkout' && (
+          <EarlyCheckoutReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'paused-time' && (
+          <PausedTimeReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'geofence-violation' && (
+          <GeofenceViolationReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'auto-checkout' && (
+          <AutoCheckoutReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+          />
+        )}
+        {activeReport === 'location-activity' && (
+          <LocationActivityReport
+            open
+            onClose={handleCloseDialog}
+            sessions={sessions}
+            employees={employees}
+            offices={offices}
+          />
+        )}
+        {activeReport === 'leave-summary' && (
+          <LeaveSummaryReport
+            open
+            onClose={handleCloseDialog}
+            employees={employees}
+            dateRange={dateRange}
+          />
+        )}
+      </Suspense>
     </DashboardLayout>
   );
 }

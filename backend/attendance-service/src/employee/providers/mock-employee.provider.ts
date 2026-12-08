@@ -24,4 +24,8 @@ export class MockEmployeeProvider implements EmployeeProvider {
   async resolveEmployeeIdentifiers(employeeId: string): Promise<string[]> {
     return [employeeId];
   }
+
+  async setEmployeeLeaveStatus(_employeeId: string, _status: 'ON_LEAVE' | 'ACTIVE'): Promise<boolean> {
+    return true;
+  }
 }

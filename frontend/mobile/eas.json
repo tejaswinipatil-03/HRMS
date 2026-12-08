@@ -14,7 +14,17 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://momo-hrms-backend.onrender.com",
+        "EXPO_PUBLIC_API_URL": "http://10.190.219.35:8000/api/v1",
+        "EXPO_PUBLIC_USE_GATEWAY": "true"
+      }
+    },
+    "preview-local": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "http://10.190.219.35:8000/api/v1",
         "EXPO_PUBLIC_USE_GATEWAY": "true"
       }
     },
@@ -25,7 +35,7 @@
         "gradleCommand": ":app:assembleRelease -PreactNativeArchitectures=arm64-v8a"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://momo-hrms-backend.onrender.com",
+        "EXPO_PUBLIC_API_URL": "http://10.190.219.35:8000/api/v1",
         "EXPO_PUBLIC_USE_GATEWAY": "true"
       }
     },
@@ -34,7 +44,7 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://momo-hrms-backend.onrender.com",
+        "EXPO_PUBLIC_API_URL": "http://10.190.219.35:8000/api/v1",
         "EXPO_PUBLIC_USE_GATEWAY": "true"
       }
     }

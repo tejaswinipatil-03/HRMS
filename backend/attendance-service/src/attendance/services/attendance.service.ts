@@ -1,6 +1,7 @@
-import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
-import { Prisma, ExceptionType, ExceptionStatus } from '@prisma/client';
+import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma, ExceptionType, ExceptionStatus, LeaveDayType } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { LeaveService } from '../../leave/services/leave.service';
 import { AppException } from '../../common/exceptions/app.exception';
 import { ErrorCodes } from '../../common/constants/error-codes';
 import {
@@ -26,6 +27,7 @@ import { CheckInDto } from '../dto/check-in.dto';
 import { CheckOutDto } from '../dto/check-out.dto';
 import { GeofenceExitDto } from '../dto/geofence-exit.dto';
 import { GeofenceReturnDto } from '../dto/geofence-return.dto';
+import { HeartbeatDto } from '../dto/heartbeat.dto';
 import { SyncDto } from '../dto/sync.dto';
 import { HistoryQueryDto } from '../dto/history-query.dto';
 import { LocationDto } from '../dto/location.dto';
@@ -77,7 +79,8 @@ export class AttendanceService {
     @Inject(ATTENDANCE_POLICY_PROVIDER) private readonly policyProvider: AttendancePolicyProvider,
     @Inject(FACE_AI_PROVIDER) private readonly faceAiProvider: FaceAiProvider,
     private readonly notificationClient: NotificationClientService,
-  ) {}
+    @Optional() private readonly leaveService?: LeaveService,
+  ) { }
 
   private readonly empCodeCache = new Map<string, string>();
   private readonly officeCodeCache = new Map<string, string>([
@@ -127,7 +130,7 @@ export class AttendanceService {
               if (code) {
                 this.empCodeCache.set(uuid, code);
               }
-            } catch {}
+            } catch { }
           }
         }),
       );
@@ -150,7 +153,7 @@ export class AttendanceService {
           }
           this.hasLoadedOffices = true;
         }
-      } catch {}
+      } catch { }
     }
   }
 
@@ -165,6 +168,26 @@ export class AttendanceService {
       this.logger.debug(`Could not resolve alternate identifiers for ${employeeId}: ${(e as Error).message}`);
     }
     return [employeeId];
+  }
+
+  private async getNotificationRecipientMeta(
+    employeeId: string,
+  ): Promise<{ employeeCode?: string; userId?: string; email?: string }> {
+    try {
+      if (typeof this.employeeProvider.getEmployeeContactInfo === 'function') {
+        const info = await this.employeeProvider.getEmployeeContactInfo(employeeId);
+        if (info) {
+          return {
+            employeeCode: info.employeeCode,
+            userId: info.userId,
+            email: info.email,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal: recipientId still delivers to matching code/UUID
+    }
+    return {};
   }
 
   // ---------------------------------------------------------------------
@@ -226,6 +249,21 @@ export class AttendanceService {
     }
 
     const attendanceDate = this.toDateOnly(effectiveTime);
+
+    if (this.leaveService) {
+      const approvedLeave = await this.leaveService.getApprovedLeaveForEmployeeOnDate(
+        employeeId,
+        effectiveTime,
+      );
+      if (approvedLeave && approvedLeave.dayType === LeaveDayType.FULL_DAY) {
+        throw new AppException(
+          ErrorCodes.ON_APPROVED_LEAVE,
+          'You are marked on approved leave for today and cannot check in.',
+          HttpStatus.FORBIDDEN,
+        );
+      }
+    }
+
     const checkInStatus = this.determineCheckInStatus(effectiveTime, policy);
 
     const session = await this.prisma.$transaction(async (tx) => {
@@ -316,7 +354,7 @@ export class AttendanceService {
 
       const completedToday = await tx.attendanceSession.findFirst({
         where: {
-          employeeId,
+          employeeId: { in: ids },
           attendanceDate,
           status: AttendanceStatus.CHECKED_OUT,
         },
@@ -324,11 +362,15 @@ export class AttendanceService {
 
       let reopenReason: string | undefined = undefined;
       let reopenAuthorizedBy: string | undefined = undefined;
+      let effectiveCheckInStatus = checkInStatus;
 
       if (completedToday) {
+        // Same-day re-check-in after an earlier checkout is never a fresh morning late arrival
+        effectiveCheckInStatus = CheckInStatus.ON_TIME;
+
         const approvedException = await tx.attendanceException?.findFirst?.({
           where: {
-            employeeId,
+            employeeId: { in: ids },
             attendanceDate,
             type: 'RECHECK_IN',
             status: 'APPROVED',
@@ -367,9 +409,10 @@ export class AttendanceService {
           attendanceDate,
           status: AttendanceStatus.WORKING,
           checkInAt: effectiveTime,
-          checkInStatus,
+          checkInStatus: effectiveCheckInStatus,
           reopenReason,
           reopenAuthorizedBy,
+          updatedAt: effectiveTime,
         },
       });
 
@@ -580,19 +623,87 @@ export class AttendanceService {
     }
 
     const policy = await this.policyProvider.getPolicy(dto.officeId);
-    const graceDeadline = new Date(effectiveTime.getTime() + policy.gracePeriodMinutes * 60_000);
+    const safeEffectiveTime = this.clampPauseEffectiveTime(effectiveTime, working);
+
+    const updated = await this.transitionWorkingToPaused({
+      employeeId,
+      working,
+      officeId: dto.officeId,
+      clientEventId: dto.clientEventId,
+      effectiveTime: safeEffectiveTime,
+      gracePeriodMinutes: policy.gracePeriodMinutes,
+      location: dto.location,
+      reason: dto.reason,
+      source,
+      throwOnConflict: true,
+    });
+
+    if (!updated) {
+      throw new AppException(ErrorCodes.CONFLICT, 'Session state changed concurrently; please retry');
+    }
+
+    const dayAdj = await this.getDayAdjustment(ids, updated.attendanceDate);
+    return { session: this.toSessionDto(updated, updated.pauses, safeEffectiveTime, dayAdj.seconds, dayAdj.reason), idempotentReplay: false };
+  }
+
+  /**
+   * Ensures a pause start timestamp never precedes checkInAt or any earlier completed pause.
+   */
+  private clampPauseEffectiveTime(effectiveTime: Date, session: SessionWithPauses): Date {
+    let safeEffectiveTime = effectiveTime;
+    if (safeEffectiveTime.getTime() < session.checkInAt.getTime()) {
+      safeEffectiveTime = session.checkInAt;
+    }
+    if (session.pauses && session.pauses.length > 0) {
+      for (const p of session.pauses) {
+        if (p.endedAt && safeEffectiveTime.getTime() < p.endedAt.getTime()) {
+          safeEffectiveTime = p.endedAt;
+        }
+      }
+    }
+    return safeEffectiveTime;
+  }
+
+  /**
+   * Shared state transition helper moving a WORKING session to PAUSED, recording pause/event
+   * rows and emitting a real-time notification via SSE.
+   */
+  private async transitionWorkingToPaused(params: {
+    employeeId: string;
+    working: SessionWithPauses;
+    officeId: string;
+    clientEventId: string;
+    effectiveTime: Date;
+    gracePeriodMinutes: number;
+    location?: Partial<LocationDto>;
+    reason?: string;
+    source: AttendanceEventSource;
+    throwOnConflict: boolean;
+  }): Promise<SessionWithPauses | null> {
+    const {
+      employeeId,
+      working,
+      officeId,
+      clientEventId,
+      effectiveTime,
+      gracePeriodMinutes,
+      location,
+      reason,
+      source,
+      throwOnConflict,
+    } = params;
+
+    const graceDeadline = new Date(effectiveTime.getTime() + gracePeriodMinutes * 60_000);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const existingOpenPause = await tx.attendancePause.findFirst({
         where: { attendanceSessionId: working.id, endedAt: null },
       });
       if (existingOpenPause) {
-        // Defensive: the WORKING precondition above should already
-        // guarantee this can't happen, but never allow two open pauses.
-        throw new AppException(
-          ErrorCodes.CONFLICT,
-          'Session already has an open pause',
-        );
+        if (throwOnConflict) {
+          throw new AppException(ErrorCodes.CONFLICT, 'Session already has an open pause');
+        }
+        return null;
       }
 
       const { count } = await tx.attendanceSession.updateMany({
@@ -601,10 +712,14 @@ export class AttendanceService {
           status: AttendanceStatus.PAUSED,
           currentPauseStartedAt: effectiveTime,
           currentGraceDeadline: graceDeadline,
+          updatedAt: effectiveTime,
         },
       });
       if (count === 0) {
-        throw new AppException(ErrorCodes.CONFLICT, 'Session state changed concurrently; please retry');
+        if (throwOnConflict) {
+          throw new AppException(ErrorCodes.CONFLICT, 'Session state changed concurrently; please retry');
+        }
+        return null;
       }
 
       await tx.attendancePause.create({
@@ -619,13 +734,13 @@ export class AttendanceService {
         data: {
           attendanceSessionId: working.id,
           employeeId,
-          clientEventId: dto.clientEventId,
+          clientEventId,
           eventType: AttendanceEventType.GEOFENCE_EXIT,
           eventTime: effectiveTime,
-          latitude: dto.location.latitude,
-          longitude: dto.location.longitude,
-          altitudeMeters: dto.location.altitudeMeters,
-          accuracyMeters: dto.location.accuracyMeters,
+          latitude: location?.latitude,
+          longitude: location?.longitude,
+          altitudeMeters: location?.altitudeMeters,
+          accuracyMeters: location?.accuracyMeters,
           source,
         },
       });
@@ -636,32 +751,41 @@ export class AttendanceService {
       });
     });
 
-    this.logger.log(`GEOFENCE_EXIT employeeId=${employeeId} sessionId=${updated.id}`);
+    if (!updated) {
+      return null;
+    }
+
+    this.logger.log(`GEOFENCE_EXIT employeeId=${employeeId} sessionId=${updated.id} reason=${reason ?? 'GEOFENCE_EXIT'}`);
 
     const notificationTitle =
-      dto.reason === 'LOCATION_OFF'
+      reason === 'LOCATION_OFF'
         ? 'Location Turned Off'
-        : dto.reason === 'SIGN_OUT'
-        ? 'Signed Out from Momo HRMS'
-        : 'Geofence Exit Detected';
+        : reason === 'HEARTBEAT_TIMEOUT'
+          ? 'Location / Connection Lost'
+          : reason === 'SIGN_OUT'
+            ? 'Signed Out from Momo HRMS'
+            : 'Geofence Exit Detected';
 
     const notificationBody =
-      dto.reason === 'LOCATION_OFF'
+      reason === 'LOCATION_OFF'
         ? 'Location services were disabled. Working timer paused automatically. Turn on location inside office to resume.'
-        : dto.reason === 'SIGN_OUT'
-        ? 'You signed out of the app. Working timer paused automatically.'
-        : `You stepped outside the office polygon. Session paused. Return before ${graceDeadline.toLocaleTimeString()} to resume.`;
+        : reason === 'HEARTBEAT_TIMEOUT'
+          ? 'App stopped sending location updates (location or internet off). Working timer paused automatically.'
+          : reason === 'SIGN_OUT'
+            ? 'You signed out of the app. Working timer paused automatically.'
+            : `You stepped outside the office polygon. Session paused. Return before ${graceDeadline.toLocaleTimeString()} to resume.`;
+
+    const contactMeta = await this.getNotificationRecipientMeta(employeeId);
 
     void this.notificationClient.sendNotification({
       recipientId: employeeId,
       type: 'GEOFENCE_EXIT_WARNING',
       title: notificationTitle,
       body: notificationBody,
-      metadata: { sessionId: updated.id, officeId: dto.officeId, graceDeadline, reason: dto.reason },
+      metadata: { sessionId: updated.id, officeId, graceDeadline, reason, ...contactMeta },
     });
 
-    const dayAdj = await this.getDayAdjustment(ids, updated.attendanceDate);
-    return { session: this.toSessionDto(updated, updated.pauses, effectiveTime, dayAdj.seconds, dayAdj.reason), idempotentReplay: false };
+    return updated;
   }
 
   // ---------------------------------------------------------------------
@@ -729,6 +853,7 @@ export class AttendanceService {
           status: AttendanceStatus.WORKING,
           currentPauseStartedAt: null,
           currentGraceDeadline: null,
+          updatedAt: effectiveTime,
         },
       });
       if (sessionUpdate.count === 0) {
@@ -761,12 +886,14 @@ export class AttendanceService {
 
     this.logger.log(`GEOFENCE_RETURN employeeId=${employeeId} sessionId=${updated.id}`);
 
+    const contactMeta = await this.getNotificationRecipientMeta(employeeId);
+
     void this.notificationClient.sendNotification({
       recipientId: employeeId,
       type: 'GEOFENCE_RETURN',
       title: 'Returned to Office',
       body: 'Welcome back to the office polygon. Your session is active again.',
-      metadata: { sessionId: updated.id },
+      metadata: { sessionId: updated.id, ...contactMeta },
     });
 
     const dayAdj = await this.getDayAdjustment(ids, updated.attendanceDate);
@@ -1003,14 +1130,47 @@ export class AttendanceService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 1000;
 
-    const endDate = query.endDate ? this.toDateOnly(new Date(query.endDate)) : this.toDateOnly(new Date());
-    const startDate = query.startDate
+    let endDate = query.endDate ? this.toDateOnly(new Date(query.endDate)) : this.toDateOnly(new Date());
+    let startDate = query.startDate
       ? this.toDateOnly(new Date(query.startDate))
       : this.toDateOnly(new Date(endDate.getTime() - 29 * 24 * 60 * 60 * 1000));
+
+    // Guard: Prevent inverted date ranges (start > end)
+    if (startDate.getTime() > endDate.getTime()) {
+      const temp = startDate;
+      startDate = endDate;
+      endDate = temp;
+    }
+
+    // Guard: Clamp bulk queries to maximum 93 days (1 quarter) to protect database connection pool and server memory
+    const MAX_BULK_SPAN_DAYS = 93;
+    const MAX_BULK_SPAN_MS = MAX_BULK_SPAN_DAYS * 24 * 60 * 60 * 1000;
+    if (endDate.getTime() - startDate.getTime() > MAX_BULK_SPAN_MS) {
+      this.logger.warn(
+        `[AttendanceService] Bulk history date range exceeds ${MAX_BULK_SPAN_DAYS} days; clamping startDate to protect server memory.`,
+      );
+      startDate = this.toDateOnly(new Date(endDate.getTime() - MAX_BULK_SPAN_MS));
+    }
 
     const where: Prisma.AttendanceSessionWhereInput = {
       attendanceDate: { gte: startDate, lte: endDate },
     };
+
+    if (query.officeId && query.officeId.trim() && query.officeId !== 'ALL') {
+      where.officeId = query.officeId.trim();
+    } else if (query.officeIds && query.officeIds.trim()) {
+      const officeList = query.officeIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (officeList.length > 0) {
+        where.officeId = { in: officeList };
+      }
+    }
+
+    if (query.employeeId && query.employeeId.trim() && query.employeeId !== 'ALL') {
+      where.employeeId = query.employeeId.trim();
+    }
 
     const items = await this.prisma.attendanceSession.findMany({
       where,
@@ -1018,12 +1178,17 @@ export class AttendanceService {
       orderBy: [{ attendanceDate: 'desc' }, { checkInAt: 'desc' }],
     });
 
+    const exceptionWhere: Prisma.AttendanceExceptionWhereInput = {
+      attendanceDate: { gte: startDate, lte: endDate },
+      type: ExceptionType.WORKING_TIME_ADJUSTMENT,
+      status: ExceptionStatus.APPROVED,
+    };
+    if (query.employeeId && query.employeeId.trim() && query.employeeId !== 'ALL') {
+      exceptionWhere.employeeId = query.employeeId.trim();
+    }
+
     const approvedExceptions = await this.prisma.attendanceException.findMany({
-      where: {
-        attendanceDate: { gte: startDate, lte: endDate },
-        type: ExceptionType.WORKING_TIME_ADJUSTMENT,
-        status: ExceptionStatus.APPROVED,
-      },
+      where: exceptionWhere,
     });
 
     const adjustmentsByKey = new Map<string, { seconds: number; reasons: string[]; exception: any }>();
@@ -1095,16 +1260,34 @@ export class AttendanceService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
-    const endDate = query.endDate ? this.toDateOnly(new Date(query.endDate)) : this.toDateOnly(new Date());
-    const startDate = query.startDate
+    let endDate = query.endDate ? this.toDateOnly(new Date(query.endDate)) : this.toDateOnly(new Date());
+    let startDate = query.startDate
       ? this.toDateOnly(new Date(query.startDate))
       : this.toDateOnly(new Date(endDate.getTime() - 29 * 24 * 60 * 60 * 1000));
+
+    if (startDate.getTime() > endDate.getTime()) {
+      const temp = startDate;
+      startDate = endDate;
+      endDate = temp;
+    }
 
     const ids = await this.resolveEmployeeIds(employeeId);
     const sessionWhere: Prisma.AttendanceSessionWhereInput = {
       employeeId: { in: ids },
       attendanceDate: { gte: startDate, lte: endDate },
     };
+
+    if (query.officeId && query.officeId.trim() && query.officeId !== 'ALL') {
+      sessionWhere.officeId = query.officeId.trim();
+    } else if (query.officeIds && query.officeIds.trim()) {
+      const officeList = query.officeIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (officeList.length > 0) {
+        sessionWhere.officeId = { in: officeList };
+      }
+    }
 
     const items = await this.prisma.attendanceSession.findMany({
       where: sessionWhere,
@@ -1386,6 +1569,294 @@ export class AttendanceService {
       this.logger.log(`AUTO_CHECKOUT employeeId=${session.employeeId} sessionId=${session.id} reason=${checkoutReason} checkoutAt=${checkoutAt.toISOString()}`);
       return true;
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // HEARTBEAT & WATCHDOG SWEEP (Background Location/Internet-off Guard)
+  // ---------------------------------------------------------------------
+  async recordHeartbeat(
+    employeeId: string,
+    dto: HeartbeatDto,
+    now: Date = new Date(),
+  ): Promise<{ session: AttendanceSessionResponseDto | null; isInside: boolean }> {
+    const ids = await this.resolveEmployeeIds(employeeId);
+    const active = await this.prisma.attendanceSession.findFirst({
+      where: {
+        employeeId: { in: ids },
+        status: { in: [AttendanceStatus.WORKING, AttendanceStatus.PAUSED] },
+      },
+      include: { pauses: true },
+    });
+
+    if (!active) {
+      return { session: null, isInside: false };
+    }
+
+    const targetOfficeId = dto.officeId || active.officeId;
+    const dayAdj = await this.getDayAdjustment(ids, active.attendanceDate);
+
+    // 1. Location disabled or missing -> immediately pause WORKING session at last valid timestamp
+    if (!dto.locationEnabled || !dto.location) {
+      if (active.status === AttendanceStatus.WORKING) {
+        const pauseAt = this.clampPauseEffectiveTime(active.updatedAt ?? active.checkInAt, active);
+        const policy = await this.policyProvider.getPolicy(targetOfficeId);
+        const paused = await this.transitionWorkingToPaused({
+          employeeId,
+          working: active,
+          officeId: targetOfficeId,
+          clientEventId: `hb-locoff:${active.id}:${pauseAt.getTime()}`,
+          effectiveTime: pauseAt,
+          gracePeriodMinutes: policy.gracePeriodMinutes,
+          location: dto.location,
+          reason: 'LOCATION_OFF',
+          source: AttendanceEventSource.ONLINE,
+          throwOnConflict: false,
+        });
+        const resolved =
+          paused ??
+          (await this.prisma.attendanceSession.findUniqueOrThrow({
+            where: { id: active.id },
+            include: { pauses: true },
+          }));
+        return {
+          session: this.toSessionDto(
+            resolved,
+            resolved.pauses,
+            resolved.currentPauseStartedAt ?? pauseAt,
+            dayAdj.seconds,
+            dayAdj.reason,
+          ),
+          isInside: false,
+        };
+      }
+
+      return {
+        session: this.toSessionDto(
+          active,
+          active.pauses,
+          active.currentPauseStartedAt ?? now,
+          dayAdj.seconds,
+          dayAdj.reason,
+        ),
+        isInside: false,
+      };
+    }
+
+    // 2. Location provided: reject mock locations, verify geofence
+    if (dto.location.isMocked === true) {
+      throw new AppException(
+        ErrorCodes.MOCK_LOCATION_DETECTED,
+        'Spoofed or mock GPS provider detected. Attendance tracking from mock locations is prohibited.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const isInside = await this.geofenceProvider.isInsideOffice(
+      targetOfficeId,
+      dto.location.latitude,
+      dto.location.longitude,
+    );
+
+    // 3. PAUSED session returning inside office -> resume automatically
+    if (active.status === AttendanceStatus.PAUSED) {
+      if (isInside) {
+        if (active.currentGraceDeadline && now.getTime() >= active.currentGraceDeadline.getTime()) {
+          await this.autoCheckoutOne(active, now, active.currentGraceDeadline);
+          const closed = await this.prisma.attendanceSession.findUniqueOrThrow({
+            where: { id: active.id },
+            include: { pauses: true },
+          });
+          return {
+            session: this.toSessionDto(closed, closed.pauses, now, dayAdj.seconds, dayAdj.reason),
+            isInside: true,
+          };
+        }
+
+        const returned = await this.geofenceReturn(
+          employeeId,
+          {
+            officeId: targetOfficeId,
+            clientEventId: `hb-ret:${active.id}:${now.getTime()}`,
+            location: dto.location,
+          },
+          now,
+        );
+        return { session: returned.session, isInside: true };
+      }
+
+      return {
+        session: this.toSessionDto(
+          active,
+          active.pauses,
+          active.currentPauseStartedAt ?? now,
+          dayAdj.seconds,
+          dayAdj.reason,
+        ),
+        isInside: false,
+      };
+    }
+
+    // 4. WORKING session: check for >180s silent gap (e.g. location off then back on while minimized)
+    const policy = await this.policyProvider.getPolicy(targetOfficeId);
+    const lastSeen = this.clampPauseEffectiveTime(active.updatedAt ?? active.checkInAt, active);
+    const gapSeconds = Math.max(0, Math.round((now.getTime() - lastSeen.getTime()) / 1000));
+
+    if (gapSeconds > 180) {
+      const graceSeconds = policy.gracePeriodMinutes * 60;
+      if (gapSeconds > graceSeconds) {
+        await this.autoCheckoutOne(active, now, new Date(lastSeen.getTime() + graceSeconds * 1000));
+        const closed = await this.prisma.attendanceSession.findUniqueOrThrow({
+          where: { id: active.id },
+          include: { pauses: true },
+        });
+        return {
+          session: this.toSessionDto(closed, closed.pauses, now, dayAdj.seconds, dayAdj.reason),
+          isInside,
+        };
+      }
+
+      if (isInside) {
+        const graceDeadline = new Date(lastSeen.getTime() + graceSeconds * 1000);
+        const updated = await this.prisma.$transaction(async (tx) => {
+          await tx.attendancePause.create({
+            data: {
+              attendanceSessionId: active.id,
+              startedAt: lastSeen,
+              endedAt: now,
+              durationSeconds: gapSeconds,
+              graceDeadline,
+              endReason: PauseEndReason.RETURNED,
+            },
+          });
+          await tx.attendanceSession.update({
+            where: { id: active.id },
+            data: { updatedAt: now },
+          });
+          return tx.attendanceSession.findUniqueOrThrow({
+            where: { id: active.id },
+            include: { pauses: true },
+          });
+        });
+
+        const contactMeta = await this.getNotificationRecipientMeta(employeeId);
+
+        void this.notificationClient.sendNotification({
+          recipientId: employeeId,
+          type: 'GEOFENCE_RETURN',
+          title: 'Working Session Synced',
+          body: `Location gap (${Math.round(gapSeconds / 60)}m) recorded as paused time.`,
+          metadata: { sessionId: updated.id, gapSeconds, ...contactMeta },
+        });
+
+        return {
+          session: this.toSessionDto(updated, updated.pauses, now, dayAdj.seconds, dayAdj.reason),
+          isInside: true,
+        };
+      }
+
+      const paused = await this.transitionWorkingToPaused({
+        employeeId,
+        working: active,
+        officeId: targetOfficeId,
+        clientEventId: `hb-gap-exit:${active.id}:${lastSeen.getTime()}`,
+        effectiveTime: lastSeen,
+        gracePeriodMinutes: policy.gracePeriodMinutes,
+        location: dto.location,
+        reason: 'GEOFENCE_EXIT',
+        source: AttendanceEventSource.ONLINE,
+        throwOnConflict: false,
+      });
+      const resolved =
+        paused ??
+        (await this.prisma.attendanceSession.findUniqueOrThrow({
+          where: { id: active.id },
+          include: { pauses: true },
+        }));
+      return {
+        session: this.toSessionDto(
+          resolved,
+          resolved.pauses,
+          resolved.currentPauseStartedAt ?? lastSeen,
+          dayAdj.seconds,
+          dayAdj.reason,
+        ),
+        isInside: false,
+      };
+    }
+
+    // 5. Normal live heartbeat within 180s: update updatedAt when inside office
+    if (isInside) {
+      await this.prisma.attendanceSession.update({
+        where: { id: active.id },
+        data: { updatedAt: now },
+      });
+      return {
+        session: this.toSessionDto(active, active.pauses, now, dayAdj.seconds, dayAdj.reason),
+        isInside: true,
+      };
+    }
+
+    return {
+      session: this.toSessionDto(active, active.pauses, lastSeen, dayAdj.seconds, dayAdj.reason),
+      isInside: false,
+    };
+  }
+
+  /**
+   * Automatically pauses any WORKING session whose last valid location heartbeat
+   * is older than `timeoutSeconds` (default 180s), freezing work time at `updatedAt`.
+   */
+  async runHeartbeatWatchdogSweep(
+    batchSize: number = 100,
+    now: Date = new Date(),
+    timeoutSeconds: number = 180,
+  ): Promise<{ paused: number; skipped: number }> {
+    const cutoff = new Date(now.getTime() - timeoutSeconds * 1000);
+    const staleWorking = await this.prisma.attendanceSession.findMany({
+      where: {
+        status: AttendanceStatus.WORKING,
+        updatedAt: { lte: cutoff },
+      },
+      include: { pauses: true },
+      take: batchSize,
+    });
+
+    let pausedCount = 0;
+    let skipped = 0;
+
+    for (const session of staleWorking) {
+      try {
+        const effectiveTime = this.clampPauseEffectiveTime(session.updatedAt ?? session.checkInAt, session);
+        const policy = await this.policyProvider.getPolicy(session.officeId);
+        const updated = await this.transitionWorkingToPaused({
+          employeeId: session.employeeId,
+          working: session,
+          officeId: session.officeId,
+          clientEventId: `hb-timeout:${session.id}:${effectiveTime.getTime()}`,
+          effectiveTime,
+          gracePeriodMinutes: policy.gracePeriodMinutes,
+          reason: 'HEARTBEAT_TIMEOUT',
+          source: AttendanceEventSource.SYSTEM,
+          throwOnConflict: false,
+        });
+        if (updated) {
+          pausedCount += 1;
+        } else {
+          skipped += 1;
+        }
+      } catch (error) {
+        this.logger.error(
+          `Heartbeat watchdog pause failed for sessionId=${session.id}: ${(error as Error).message}`,
+        );
+        skipped += 1;
+      }
+    }
+
+    if (pausedCount > 0 || skipped > 0) {
+      this.logger.log(`Heartbeat watchdog sweep: paused=${pausedCount} skipped=${skipped}`);
+    }
+
+    return { paused: pausedCount, skipped };
   }
 
   // ---------------------------------------------------------------------

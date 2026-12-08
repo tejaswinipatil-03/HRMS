@@ -28,7 +28,7 @@ export class AppModule implements NestModule {
     private readonly configService: ConfigService,
     private readonly authEnrichment: AuthEnrichmentMiddleware,
     private readonly rateLimiter: RateLimiterMiddleware,
-  ) {}
+  ) { }
 
   configure(consumer: MiddlewareConsumer) {
     // 1. Rate limiting & Anti-Brute-Force check on all incoming client requests
@@ -120,7 +120,11 @@ export class AppModule implements NestModule {
 
     // 2. Route proxies
     consumer.apply(createProxy(authTarget)).forRoutes({ path: 'api/v1/auth*', method: RequestMethod.ALL });
-    consumer.apply(createProxy(attendanceTarget)).forRoutes({ path: 'api/v1/attendance*', method: RequestMethod.ALL });
+    consumer.apply(createProxy(attendanceTarget)).forRoutes(
+      { path: 'api/v1/attendance*', method: RequestMethod.ALL },
+      { path: 'api/v1/leaves*', method: RequestMethod.ALL },
+      { path: 'api/v1/comp-offs*', method: RequestMethod.ALL },
+    );
     consumer.apply(createProxy(geofenceTarget)).forRoutes(
       { path: 'api/v1/geofence*', method: RequestMethod.ALL },
       { path: 'api/v1/offices*', method: RequestMethod.ALL },

@@ -1,11 +1,26 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 
 @Injectable()
-export class RolesService {
+export class RolesService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
+
+  async onModuleInit() {
+    try {
+      await this.prisma.role.upsert({
+        where: { name: 'MANAGER' },
+        update: {},
+        create: {
+          name: 'MANAGER',
+          description: 'Department Manager with direct-report oversight and request approvals',
+        },
+      });
+    } catch {
+      // Non-fatal during unit tests without live DB
+    }
+  }
 
   async findAll() {
     const roles = await this.prisma.role.findMany({

@@ -13,7 +13,7 @@ export class NotificationsService {
     private readonly prisma: PrismaService,
     private readonly sseService: SseService,
     private readonly emailService: EmailService,
-  ) {}
+  ) { }
 
   async create(dto: CreateNotificationDto) {
     const count = await this.prisma.notification.count();
@@ -48,17 +48,19 @@ export class NotificationsService {
     try {
       if (dto.type === 'SPECIAL_WORKING_HOURS_REQUEST') {
         const meta = (dto.metadata || {}) as Record<string, any>;
-        const targetHrEmail = meta.hrEmail || (dto.recipientId.includes('@') ? dto.recipientId : 'priya.patil@company.com');
-        void this.emailService.sendSpecialWorkingHoursEmail({
-          hrEmail: targetHrEmail,
-          employeeName: meta.employeeName || 'Employee',
-          employeeId: meta.employeeId || dto.recipientId,
-          employeeEmail: meta.employeeEmail,
-          attendanceDate: meta.attendanceDate || new Date().toISOString().split('T')[0],
-          additionalHours: Number(meta.requestedHours || meta.additionalHours || 1),
-          reason: meta.reason || dto.body,
-          exceptionId: meta.exceptionId || notification.id,
-        });
+        const targetHrEmail = meta.recipientEmail || meta.hrEmail || (dto.recipientId.includes('@') ? dto.recipientId : '');
+        if (targetHrEmail && targetHrEmail.includes('@')) {
+          void this.emailService.sendSpecialWorkingHoursEmail({
+            hrEmail: targetHrEmail,
+            employeeName: meta.employeeName || 'Employee',
+            employeeId: meta.employeeId || dto.recipientId,
+            employeeEmail: meta.employeeEmail,
+            attendanceDate: meta.attendanceDate || new Date().toISOString().split('T')[0],
+            additionalHours: Number(meta.requestedHours || meta.additionalHours || 1),
+            reason: meta.reason || dto.body,
+            exceptionId: meta.exceptionId || notification.id,
+          });
+        }
       } else if (dto.type === 'SPECIAL_CONDITION_APPROVED' || dto.type === 'SPECIAL_CONDITION_REJECTED') {
         const meta = (dto.metadata || {}) as Record<string, any>;
         if (meta.employeeEmail) {
@@ -133,10 +135,21 @@ export class NotificationsService {
 
     let from = meta.from || meta.senderName;
     if (!from) {
-      if (item.type === 'SPECIAL_WORKING_HOURS_REQUEST') {
+      if (
+        item.type === 'SPECIAL_WORKING_HOURS_REQUEST' ||
+        item.type === 'LEAVE_REQUESTED' ||
+        item.type === 'COMP_OFF_REQUESTED'
+      ) {
         from = meta.employeeName ? `${meta.employeeName} (Employee)` : 'Employee';
-      } else if (item.type === 'SPECIAL_CONDITION_APPROVED' || item.type === 'SPECIAL_CONDITION_REJECTED') {
-        from = meta.approvedByName || meta.approvedBy || 'HR Management';
+      } else if (
+        item.type === 'SPECIAL_CONDITION_APPROVED' ||
+        item.type === 'SPECIAL_CONDITION_REJECTED' ||
+        item.type === 'LEAVE_APPROVED' ||
+        item.type === 'LEAVE_REJECTED' ||
+        item.type === 'COMP_OFF_APPROVED' ||
+        item.type === 'COMP_OFF_REJECTED'
+      ) {
+        from = meta.approvedByName || meta.reviewedByName || meta.approvedBy || 'HR Management';
       } else {
         from = meta.senderRole === 'ADMIN' ? 'System Administrator' : 'HR Management';
       }
@@ -200,10 +213,16 @@ export class NotificationsService {
       cleanEmail.includes('admin');
 
     const isHr =
-      rolesArray.some((r) => ['HR', 'HR_ADMIN'].includes(r)) ||
-      cleanRecipientId === 'HR' ||
-      cleanEmail.includes('.hr@') ||
-      cleanEmail.includes('hr@');
+      !isAdmin &&
+      (rolesArray.some((r) => ['HR', 'HR_ADMIN'].includes(r)) ||
+        cleanRecipientId === 'HR' ||
+        cleanEmail.includes('.hr@') ||
+        cleanEmail.includes('hr@'));
+
+    const isManager =
+      !isAdmin &&
+      !isHr &&
+      (rolesArray.some((r) => r.includes('MANAGER')) || cleanRecipientId === 'MANAGER');
 
     const entryLeaveTypes = [
       'CHECKIN_CONFIRMATION',
@@ -218,10 +237,9 @@ export class NotificationsService {
     ];
 
     if (isAdmin) {
-      // Admin sees Admin announcements, notifications sent TO Admin, notifications SENT BY THIS Admin, and all special requests
+      // Admin sees Admin broadcasts, Admin-targeted requests (Manager & HR requests), and personal emails
       orConditions.push({ recipientId: 'ADMIN' });
       orConditions.push({ recipientType: 'ADMIN' });
-      orConditions.push({ type: 'SPECIAL_WORKING_HOURS_REQUEST' });
 
       if (cleanEmail) {
         orConditions.push({ recipientId: cleanEmail });
@@ -242,21 +260,19 @@ export class NotificationsService {
     }
 
     if (isHr) {
-      // HR sees HR announcements, notifications sent TO HR, notifications SENT BY THIS HR, and requests specifically assigned to them
+      // HR sees generic 'HR' items and notifications targeted directly to this HR's email / ID.
+      // Exclude ADMIN-only notifications and requests targeted exclusively to another individual.
       orConditions.push({ recipientId: 'HR' });
-      orConditions.push({ recipientType: 'HR' });
 
       if (cleanRecipientId && cleanRecipientId !== 'HR') {
         orConditions.push({ recipientId: cleanRecipientId });
         orConditions.push({ metadata: { path: '$.employeeCode', equals: cleanRecipientId } });
         orConditions.push({ metadata: { path: '$.recipientId', equals: cleanRecipientId } });
-        orConditions.push({ metadata: { path: '$.hrEmail', equals: cleanRecipientId.toLowerCase() } });
         orConditions.push({ metadata: { path: '$.senderUserId', equals: cleanRecipientId } });
       }
       if (cleanEmail) {
         orConditions.push({ recipientId: cleanEmail });
         orConditions.push({ metadata: { path: '$.recipientEmail', equals: cleanEmail } });
-        orConditions.push({ metadata: { path: '$.hrEmail', equals: cleanEmail } });
         orConditions.push({ metadata: { path: '$.senderEmail', equals: cleanEmail } });
       }
       if (cleanCallerUserId) {
@@ -268,6 +284,37 @@ export class NotificationsService {
         AND: [
           { OR: orConditions },
           { type: { notIn: entryLeaveTypes } },
+          { recipientType: { not: 'ADMIN' } },
+          { recipientId: { not: 'ADMIN' } },
+        ],
+      };
+    }
+
+    if (isManager) {
+      // Manager sees broadcasts, direct items addressed to them (incl. direct-report requests), and sent messages
+      if (cleanRecipientId && !['ALL', 'HR', 'ADMIN', 'MANAGER'].includes(cleanRecipientId)) {
+        orConditions.push({ recipientId: cleanRecipientId });
+        orConditions.push({ metadata: { path: '$.employeeCode', equals: cleanRecipientId } });
+        orConditions.push({ metadata: { path: '$.recipientId', equals: cleanRecipientId } });
+        orConditions.push({ metadata: { path: '$.senderUserId', equals: cleanRecipientId } });
+      }
+      if (cleanEmail) {
+        orConditions.push({ recipientId: cleanEmail });
+        orConditions.push({ metadata: { path: '$.recipientEmail', equals: cleanEmail } });
+        orConditions.push({ metadata: { path: '$.targetManagerEmail', equals: cleanEmail } });
+        orConditions.push({ metadata: { path: '$.senderEmail', equals: cleanEmail } });
+      }
+      if (cleanCallerUserId) {
+        orConditions.push({ metadata: { path: '$.senderUserId', equals: cleanCallerUserId } });
+        orConditions.push({ metadata: { path: '$.recipientUserId', equals: cleanCallerUserId } });
+      }
+
+      return {
+        AND: [
+          { OR: orConditions },
+          { type: { notIn: entryLeaveTypes } },
+          { recipientType: { notIn: ['ADMIN', 'HR'] } },
+          { recipientId: { notIn: ['ADMIN', 'HR'] } },
         ],
       };
     }

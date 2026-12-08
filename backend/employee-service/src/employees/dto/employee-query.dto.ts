@@ -38,6 +38,16 @@ export class EmployeeQueryDto {
   @IsString()
   officeId?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by assigned manager ID or employeeCode' })
+  @IsOptional()
+  @IsString()
+  managerId?: string;
+
+  @ApiPropertyOptional({ description: 'Filter by role name (e.g. MANAGER, HR_ADMIN, EMPLOYEE)' })
+  @IsOptional()
+  @IsString()
+  role?: string;
+
   @ApiPropertyOptional({ description: 'Search term for name, code, or email' })
   @IsOptional()
   @IsString()

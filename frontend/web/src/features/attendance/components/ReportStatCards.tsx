@@ -8,6 +8,7 @@ import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import AlarmIcon from '@mui/icons-material/Alarm';
 import BoltIcon from '@mui/icons-material/Bolt';
 import type { AttendanceSession } from '../types/attendance';
+import { aggregateSessionsByEmployeeDay } from '../utils/sessionAggregation';
 
 interface ReportStatCardsProps {
   sessions: AttendanceSession[];
@@ -20,13 +21,15 @@ export function ReportStatCards({
   loading = false,
   totalActiveEmployees = 1,
 }: ReportStatCardsProps) {
-  // Aggregate Metrics
+  // Aggregate Metrics by unique (employee, attendanceDate) so same-day re-check-ins don't inflate arrivals
+  const dailyRecords = aggregateSessionsByEmployeeDay(sessions);
   const totalSessions = sessions.length;
-  const onTimeOrGraceCount = sessions.filter(
-    (s) => s.checkInStatus === 'ON_TIME' || s.checkInStatus === 'GRACE_PERIOD',
+  const totalEmployeeDays = dailyRecords.length;
+  const onTimeOrGraceCount = dailyRecords.filter(
+    (d) => d.firstCheckInStatus === 'ON_TIME' || d.firstCheckInStatus === 'GRACE_PERIOD',
   ).length;
 
-  const lateArrivalsCount = sessions.filter((s) => s.checkInStatus === 'LATE').length;
+  const lateArrivalsCount = dailyRecords.filter((d) => d.firstCheckInStatus === 'LATE').length;
 
   const autoCheckoutsCount = sessions.filter(
     (s) =>
@@ -41,18 +44,18 @@ export function ReportStatCards({
   });
 
   // Calculate distinct working days present in data
-  const distinctDays = new Set(sessions.map((s) => s.attendanceDate)).size || 1;
-  const maxPossibleSessions = Math.max(distinctDays * Math.max(totalActiveEmployees, 1), totalSessions);
+  const distinctDays = new Set(dailyRecords.map((d) => d.attendanceDate)).size || 1;
+  const maxPossibleEmployeeDays = Math.max(distinctDays * Math.max(totalActiveEmployees, 1), totalEmployeeDays);
   const avgAttendancePct =
-    maxPossibleSessions > 0
-      ? Math.min(100, Math.round((totalSessions / maxPossibleSessions) * 100))
+    maxPossibleEmployeeDays > 0
+      ? Math.min(100, Math.round((totalEmployeeDays / maxPossibleEmployeeDays) * 100))
       : 0;
 
   const statItems = [
     {
       title: 'This Month Avg Attendance',
       value: `${avgAttendancePct}%`,
-      subtitle: `${onTimeOrGraceCount} on-time sessions recorded`,
+      subtitle: `${onTimeOrGraceCount} on-time employee-days recorded`,
       icon: <TrendingUpIcon fontSize="small" />,
       color: '#16A34A',
       bgColor: 'rgba(22, 163, 74, 0.08)',
@@ -61,7 +64,7 @@ export function ReportStatCards({
     {
       title: 'Total Working Hours',
       value: `${totalWorkingHours}h`,
-      subtitle: `${totalSessions} verified shift sessions`,
+      subtitle: `${totalEmployeeDays} employee-days (${totalSessions} shift sessions)`,
       icon: <AccessTimeIcon fontSize="small" />,
       color: '#1B4B8F',
       bgColor: 'rgba(27, 75, 143, 0.08)',
@@ -70,7 +73,7 @@ export function ReportStatCards({
     {
       title: 'Late Arrivals',
       value: lateArrivalsCount.toLocaleString('en-US'),
-      subtitle: totalSessions > 0 ? `${Math.round((lateArrivalsCount / totalSessions) * 100)}% of total arrivals` : '0% of total',
+      subtitle: totalEmployeeDays > 0 ? `${Math.round((lateArrivalsCount / totalEmployeeDays) * 100)}% of daily check-ins` : '0% of daily check-ins',
       icon: <AlarmIcon fontSize="small" />,
       color: '#D97706',
       bgColor: 'rgba(217, 119, 6, 0.08)',

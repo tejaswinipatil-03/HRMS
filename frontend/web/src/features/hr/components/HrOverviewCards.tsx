@@ -1,15 +1,13 @@
-import React from 'react';
+import React, { memo } from 'react';
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import Typography from '@mui/material/Typography';
 import Skeleton from '@mui/material/Skeleton';
 import PeopleAltOutlinedIcon from '@mui/icons-material/PeopleAltOutlined';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
-import PlayCircleOutlinedIcon from '@mui/icons-material/PlayCircleOutlined';
-import PauseCircleOutlinedIcon from '@mui/icons-material/PauseCircleOutlined';
-import ExitToAppIcon from '@mui/icons-material/ExitToApp';
 import PersonOffOutlinedIcon from '@mui/icons-material/PersonOffOutlined';
-import TimerOffOutlinedIcon from '@mui/icons-material/TimerOffOutlined';
+import BeachAccessOutlinedIcon from '@mui/icons-material/BeachAccessOutlined';
+import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 
 export interface OverviewMetrics {
   totalEmployees: number;
@@ -19,6 +17,8 @@ export interface OverviewMetrics {
   checkedOut: number;
   absent: number;
   autoCheckout: number;
+  onLeave: number;
+  pendingApprovals?: number;
 }
 
 export type OverviewTabId =
@@ -28,84 +28,74 @@ export type OverviewTabId =
   | 'paused'
   | 'checked-out'
   | 'absent'
-  | 'auto-checkout';
+  | 'auto-checkout'
+  | 'on-leave';
 
 interface HrOverviewCardsProps {
   metrics: OverviewMetrics;
   loading?: boolean;
   selectedTab?: OverviewTabId;
   onSelectTab?: (tabId: OverviewTabId) => void;
+  onOpenApprovals?: () => void;
 }
 
-export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
+export const HrOverviewCards: React.FC<HrOverviewCardsProps> = memo(({
   metrics,
   loading = false,
   selectedTab = 'total',
   onSelectTab,
+  onOpenApprovals,
 }) => {
   const cards = [
     {
-      id: 'total',
-      label: 'Total Employees',
+      id: 'total' as const,
+      label: 'Total Staff',
       value: metrics.totalEmployees,
+      subtext: 'In current scope',
       icon: <PeopleAltOutlinedIcon sx={{ fontSize: 20 }} />,
       color: '#2563eb',
       bgColor: '#eff6ff',
-      borderColor: '#dbeafe',
+      onClick: () => onSelectTab?.('total'),
     },
     {
-      id: 'present',
-      label: 'Present',
+      id: 'present' as const,
+      label: 'Present Today',
       value: metrics.present,
+      subtext: `${metrics.working} working • ${metrics.paused} paused • ${metrics.checkedOut + metrics.autoCheckout} out`,
       icon: <CheckCircleOutlinedIcon sx={{ fontSize: 20 }} />,
       color: '#10b981',
       bgColor: '#ecfdf5',
-      borderColor: '#d1fae5',
+      onClick: () => onSelectTab?.('present'),
     },
     {
-      id: 'working',
-      label: 'Working',
-      value: metrics.working,
-      icon: <PlayCircleOutlinedIcon sx={{ fontSize: 20 }} />,
-      color: '#059669',
-      bgColor: '#ecfdf5',
-      borderColor: '#a7f3d0',
+      id: 'on-leave' as const,
+      label: 'On Leave',
+      value: metrics.onLeave,
+      subtext: 'Approved leave today',
+      icon: <BeachAccessOutlinedIcon sx={{ fontSize: 20 }} />,
+      color: '#6366f1',
+      bgColor: '#eef2ff',
+      onClick: () => onSelectTab?.('on-leave'),
     },
     {
-      id: 'paused',
-      label: 'Paused',
-      value: metrics.paused,
-      icon: <PauseCircleOutlinedIcon sx={{ fontSize: 20 }} />,
-      color: '#d97706',
-      bgColor: '#fffbeb',
-      borderColor: '#fef3c7',
-    },
-    {
-      id: 'checked-out',
-      label: 'Checked Out',
-      value: metrics.checkedOut,
-      icon: <ExitToAppIcon sx={{ fontSize: 20 }} />,
-      color: '#0284c7',
-      bgColor: '#f0f9ff',
-      borderColor: '#e0f2fe',
-    },
-    {
-      id: 'absent',
+      id: 'absent' as const,
       label: 'Absent',
       value: metrics.absent,
+      subtext: 'Not checked in & no leave',
       icon: <PersonOffOutlinedIcon sx={{ fontSize: 20 }} />,
       color: '#e11d48',
       bgColor: '#fff1f2',
-      borderColor: '#ffe4e6',
+      onClick: () => onSelectTab?.('absent'),
     },
     {
-      id: 'auto-checkout',
-      label: 'Auto Checkout',
-      value: metrics.autoCheckout,
-      icon: <TimerOffOutlinedIcon sx={{ fontSize: 20 }} />,
-      color: '#7c3aed',
-      bgColor: '#f5f3ff',
-      borderColor: '#ede9fe',
+      id: 'approvals' as const,
+      label: 'Pending Approvals',
+      value: metrics.pendingApprovals ?? 0,
+      subtext: 'Leave, Comp-Off & Hours',
+      icon: <FactCheckOutlinedIcon sx={{ fontSize: 20 }} />,
+      color: '#d97706',
+      bgColor: '#fffbeb',
+      onClick: () => onOpenApprovals?.(),
     },
   ];
 
@@ -116,27 +106,26 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
         gridTemplateColumns: {
           xs: 'repeat(2, 1fr)',
           sm: 'repeat(3, 1fr)',
-          md: 'repeat(4, 1fr)',
-          lg: 'repeat(7, 1fr)',
+          lg: 'repeat(5, 1fr)',
         },
         gap: 2,
         mb: 3,
       }}
     >
       {cards.map((c) => {
-        const isSelected = selectedTab === c.id;
+        const isSelected = selectedTab === c.id || (c.id === 'present' && ['working', 'paused', 'checked-out', 'auto-checkout'].includes(selectedTab));
 
         return (
           <Card
             key={c.id}
             variant="outlined"
-            onClick={() => onSelectTab?.(c.id as OverviewTabId)}
+            onClick={c.onClick}
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onSelectTab?.(c.id as OverviewTabId);
+                c.onClick();
               }
             }}
             sx={{
@@ -149,15 +138,14 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
               boxShadow: isSelected
                 ? `0 6px 16px ${c.bgColor}, 0 2px 4px rgba(0,0,0,0.04)`
                 : '0 1px 3px rgba(0,0,0,0.02)',
-              transform: isSelected ? 'scale(1.02)' : 'none',
               transition: 'all 0.18s cubic-bezier(0.4, 0, 0.2, 1)',
               position: 'relative',
               userSelect: 'none',
               outline: 'none',
               '&:hover': {
-                boxShadow: `0 8px 20px rgba(0, 0, 0, 0.06)`,
+                boxShadow: '0 8px 20px rgba(0, 0, 0, 0.06)',
                 borderColor: c.color,
-                transform: isSelected ? 'scale(1.02)' : 'translateY(-2px)',
+                transform: 'translateY(-2px)',
               },
               '&:focus-visible': {
                 outline: `2px solid ${c.color}`,
@@ -165,7 +153,6 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
               },
             }}
           >
-            {/* Active Top-Line Indicator */}
             {isSelected && (
               <Box
                 sx={{
@@ -181,7 +168,7 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
               />
             )}
 
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.2 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
               <Typography
                 variant="caption"
                 sx={{
@@ -201,7 +188,6 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
                   borderRadius: 1.5,
                   bgcolor: isSelected ? '#ffffff' : c.bgColor,
                   color: c.color,
-                  boxShadow: isSelected ? '0 2px 4px rgba(0,0,0,0.06)' : 'none',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -212,7 +198,7 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
             </Box>
 
             {loading ? (
-              <Skeleton variant="text" width={48} height={40} />
+              <Skeleton variant="text" width={48} height={36} />
             ) : (
               <Typography
                 variant="h4"
@@ -227,9 +213,16 @@ export const HrOverviewCards: React.FC<HrOverviewCardsProps> = ({
                 {c.value}
               </Typography>
             )}
+            <Typography
+              variant="caption"
+              noWrap
+              sx={{ display: 'block', mt: 0.6, color: 'text.secondary', fontSize: '0.72rem' }}
+            >
+              {c.subtext}
+            </Typography>
           </Card>
         );
       })}
     </Box>
   );
-};
+});

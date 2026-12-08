@@ -102,3 +102,44 @@ export async function promptLocationPermission(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Requests background location permission ("Allow all the time" on Android / "Always" on iOS).
+ * Required so geofence monitoring continues accurately when the app is minimized.
+ */
+export async function requestBackgroundLocationPermission(): Promise<boolean> {
+  try {
+    const { status: fgStatus } = await Location.getForegroundPermissionsAsync();
+    if (fgStatus !== 'granted') {
+      const fgGranted = await promptLocationPermission();
+      if (!fgGranted) return false;
+    }
+
+    const { status, canAskAgain } = await Location.getBackgroundPermissionsAsync();
+    if (status === 'granted') {
+      return true;
+    }
+
+    if (canAskAgain) {
+      const requested = await Location.requestBackgroundPermissionsAsync();
+      if (requested.status === 'granted') {
+        return true;
+      }
+    }
+
+    // Inform user why background permission is vital
+    Alert.alert(
+      'Background Location Required',
+      'To verify your office presence and keep your attendance timer accurate while the app is minimized, please set Location permission to "Allow all the time" (or "Always").',
+      [
+        { text: 'Later', style: 'cancel' },
+        { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+      ],
+      { cancelable: true },
+    );
+    return false;
+  } catch (error) {
+    console.warn('[Location] Error checking background location permission:', error);
+    return false;
+  }
+}

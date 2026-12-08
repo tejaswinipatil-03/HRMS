@@ -29,6 +29,7 @@ import { DashboardLayout } from '../../../components/DashboardLayout';
 import { api } from '../../../api/client';
 import { GEOFENCE_API_URL } from '../../../config/env';
 import { useAuth } from '../../../context/AuthContext';
+import { useNotifications } from '../../../context/NotificationContext';
 import {
   checkInAttendance,
   checkOutAttendance,
@@ -140,6 +141,52 @@ export default function AttendanceDashboardPage() {
 
     return () => clearInterval(interval);
   }, [activeSession?.status]);
+
+  // Real-time notification updates (SSE stream): refresh today attendance instantly
+  const { latestNotification } = useNotifications();
+  useEffect(() => {
+    if (!latestNotification) return;
+    const telemetryTypes = [
+      'CHECKIN_CONFIRMATION',
+      'CHECKOUT_CONFIRMATION',
+      'GEOFENCE_EXIT_WARNING',
+      'GEOFENCE_RETURN',
+      'SPECIAL_WORKING_HOURS_REQUEST',
+      'SPECIAL_WORKING_HOURS_APPROVED',
+      'SPECIAL_WORKING_HOURS_REJECTED',
+    ];
+    if (telemetryTypes.includes(latestNotification.type)) {
+      void loadTodayData();
+    }
+  }, [latestNotification, loadTodayData]);
+
+  // Resilient 30-second silent poll while an active session (WORKING or PAUSED) is running
+  useEffect(() => {
+    if (!activeSession || (activeSession.status !== 'WORKING' && activeSession.status !== 'PAUSED')) return;
+
+    const pollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadTodayData();
+      }
+    }, 30000);
+
+    return () => clearInterval(pollTimer);
+  }, [activeSession?.status, loadTodayData]);
+
+  // Sync on tab visibility change or window focus
+  useEffect(() => {
+    const onSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadTodayData();
+      }
+    };
+    window.addEventListener('focus', onSync);
+    document.addEventListener('visibilitychange', onSync);
+    return () => {
+      window.removeEventListener('focus', onSync);
+      document.removeEventListener('visibilitychange', onSync);
+    };
+  }, [loadTodayData]);
 
   const handleOpenCheckInDialog = async () => {
     setCheckInDialogOpen(true);

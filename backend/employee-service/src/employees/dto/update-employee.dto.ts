@@ -136,6 +136,11 @@ export class UpdateEmployeeDto {
   @IsOptional()
   isOnboarded?: boolean;
 
+  @ApiPropertyOptional({ description: 'Assigned Manager UUID or employeeCode (null to unassign)' })
+  @IsOptional()
+  @IsString()
+  managerId?: string | null;
+
   @ApiPropertyOptional({ description: 'Profile photo URL' })
   @IsOptional()
   @IsString()

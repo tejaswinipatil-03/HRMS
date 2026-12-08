@@ -17,6 +17,8 @@ import { useTheme } from '@mui/material/styles';
 
 
 import Chip from '@mui/material/Chip';
+import type { AttendanceSession } from '../../attendance/types/attendance';
+import { SessionSegmentsBadge } from '../../attendance/components/SessionSegmentsBadge';
 
 export interface LiveAttendanceRow {
   id: string;
@@ -25,10 +27,13 @@ export interface LiveAttendanceRow {
   department: string;
   location: string;
   checkInTime: string | null;
-  status: 'WORKING' | 'PAUSED' | 'CHECKED_OUT' | 'ABSENT' | 'AUTO_CHECKED_OUT';
+  status: 'WORKING' | 'PAUSED' | 'CHECKED_OUT' | 'ABSENT' | 'AUTO_CHECKED_OUT' | 'ON_LEAVE';
+  leaveNote?: string;
   workingTimeFormatted: string;
   pausedTimeFormatted: string;
   profilePhotoUrl?: string | null;
+  sessions?: AttendanceSession[];
+  sessionCount?: number;
 }
 
 interface HrLiveAttendanceTableProps {
@@ -37,6 +42,7 @@ interface HrLiveAttendanceTableProps {
   loading?: boolean;
   onSelectEmployee?: (employeeId: string) => void;
   selectedFilterTab?: string;
+  onSelectFilterTab?: (tabId: any) => void;
   onClearFilter?: () => void;
 }
 
@@ -50,6 +56,8 @@ function formatTabLabel(tabId: string): string {
       return 'Paused';
     case 'checked-out':
       return 'Checked Out';
+    case 'on-leave':
+      return 'On Leave';
     case 'absent':
       return 'Absent';
     case 'auto-checkout':
@@ -91,6 +99,7 @@ export const HrLiveAttendanceTable: React.FC<HrLiveAttendanceTableProps> = ({
   loading = false,
   onSelectEmployee,
   selectedFilterTab = 'total',
+  onSelectFilterTab,
   onClearFilter,
 }) => {
   const theme = useTheme();
@@ -133,6 +142,13 @@ export const HrLiveAttendanceTable: React.FC<HrLiveAttendanceTableProps> = ({
           <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.8, color: '#7c3aed', fontWeight: 700, fontSize: '0.82rem' }}>
             <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: '#7c3aed' }} />
             Auto Checkout
+          </Box>
+        );
+      case 'ON_LEAVE':
+        return (
+          <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.8, color: '#4f46e5', fontWeight: 700, fontSize: '0.82rem' }}>
+            <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: '#4f46e5' }} />
+            On Leave
           </Box>
         );
       case 'ABSENT':
@@ -203,6 +219,50 @@ export const HrLiveAttendanceTable: React.FC<HrLiveAttendanceTableProps> = ({
           Showing {rows.length > 0 ? Math.min(rowsPerPage, rows.length) : 0} of {rows.length} {selectedFilterTab !== 'total' ? 'filtered employees' : `of ${totalEmployees} total`}
         </Typography>
       </Box>
+
+      {/* Granular Status Filter Pills */}
+      {onSelectFilterTab && (
+        <Box
+          sx={{
+            px: 2.5,
+            py: 1.25,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.75,
+            flexWrap: 'wrap',
+            bgcolor: '#f8fafc',
+            borderBottom: '1px solid #f1f5f9',
+          }}
+        >
+          {[
+            { id: 'total', label: 'All' },
+            { id: 'working', label: 'Working' },
+            { id: 'paused', label: 'Paused' },
+            { id: 'checked-out', label: 'Checked Out' },
+            { id: 'auto-checkout', label: 'Auto Checkout' },
+            { id: 'on-leave', label: 'On Leave' },
+            { id: 'absent', label: 'Absent' },
+          ].map((pill) => {
+            const active = selectedFilterTab === pill.id;
+            return (
+              <Chip
+                key={pill.id}
+                label={pill.label}
+                size="small"
+                clickable
+                onClick={() => onSelectFilterTab(pill.id)}
+                color={active ? 'primary' : 'default'}
+                variant={active ? 'filled' : 'outlined'}
+                sx={{
+                  fontWeight: active ? 700 : 500,
+                  fontSize: '0.75rem',
+                  bgcolor: active ? undefined : '#ffffff',
+                }}
+              />
+            );
+          })}
+        </Box>
+      )}
 
       {/* Content: Mobile Cards (< 900px) or Desktop Table (>= 900px) */}
       {isMobile ? (
@@ -284,9 +344,12 @@ export const HrLiveAttendanceTable: React.FC<HrLiveAttendanceTableProps> = ({
                         {initials}
                       </Avatar>
                       <Box>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2, color: 'text.primary' }}>
-                          {row.name}
-                        </Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                          <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2, color: 'text.primary' }}>
+                            {row.name}
+                          </Typography>
+                          <SessionSegmentsBadge sessions={row.sessions} sessionCount={row.sessionCount} />
+                        </Box>
                         <Typography variant="caption" sx={{ color: 'text.secondary', fontFamily: 'monospace', fontWeight: 600 }}>
                           {row.employeeCode}
                         </Typography>
@@ -444,9 +507,12 @@ export const HrLiveAttendanceTable: React.FC<HrLiveAttendanceTableProps> = ({
                             {initials}
                           </Avatar>
                           <Box>
-                            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0f172a', lineHeight: 1.2 }}>
-                              {row.name}
-                            </Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#0f172a', lineHeight: 1.2 }}>
+                                {row.name}
+                              </Typography>
+                              <SessionSegmentsBadge sessions={row.sessions} sessionCount={row.sessionCount} />
+                            </Box>
                             <Typography variant="caption" sx={{ color: '#94a3b8', fontWeight: 600, fontFamily: 'monospace' }}>
                               {row.employeeCode}
                             </Typography>

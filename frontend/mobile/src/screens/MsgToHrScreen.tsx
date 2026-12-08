@@ -21,7 +21,8 @@ import {
   getEmployeeExceptions,
 } from '../api/attendanceApi';
 import type { AttendanceExceptionItem } from '../api/attendanceApi';
-import { getHrStaff, HrStaffMember } from '../api/employeeApi';
+import { getHierarchyApprovers, getHrStaff, HierarchyApprovers, HrStaffMember } from '../api/employeeApi';
+import { DatePickerField } from '../components/DatePickerField';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { palette } from '../theme/theme';
 
@@ -48,7 +49,8 @@ export default function MsgToHrScreen() {
 
   // Form state
   const [hrStaffList, setHrStaffList] = useState<HrStaffMember[]>([]);
-  const [selectedHrEmail, setSelectedHrEmail] = useState('priya.patil@company.com');
+  const [approvers, setApprovers] = useState<HierarchyApprovers | null>(null);
+  const [selectedHrEmail, setSelectedHrEmail] = useState('');
   const [customHrEmail, setCustomHrEmail] = useState('');
   const [useCustomHrEmail, setUseCustomHrEmail] = useState(false);
   const [requestDate, setRequestDate] = useState(() => getTodayDateStr());
@@ -70,18 +72,39 @@ export default function MsgToHrScreen() {
     : user?.fullName || 'Employee';
   const employeeEmail = employeeProfile?.email || user?.email || '';
 
-  // 1. Load HR staff list
+  // 1. Load hierarchy approvers + HR staff list
   const loadHrStaff = useCallback(async () => {
     try {
-      const staff = await getHrStaff();
+      const empOfficeIds = [
+        ...(employeeProfile?.officeIds || []),
+        ...(employeeProfile?.assignedOffices?.map((o) => o.id) || []),
+        ...(employeeProfile?.officeLocationId ? [employeeProfile.officeLocationId] : []),
+        ...(employeeProfile?.primaryOfficeId ? [employeeProfile.primaryOfficeId] : []),
+      ].filter(Boolean) as string[];
+      const [staff, hier] = await Promise.all([
+        getHrStaff(empOfficeIds),
+        employeeId ? getHierarchyApprovers(employeeId) : Promise.resolve(null),
+      ]);
       setHrStaffList(staff);
-      if (staff.length > 0 && !selectedHrEmail) {
-        setSelectedHrEmail(staff[0].email);
+      if (hier) setApprovers(hier);
+
+      const autoEmail =
+        hier?.role === 'HR_ADMIN' || hier?.role === 'SUPER_ADMIN'
+          ? 'admin@company.com'
+          : hier?.manager?.email || hier?.locationHrs?.[0]?.email || staff[0]?.email || '';
+      if (autoEmail) {
+        setSelectedHrEmail(autoEmail);
       }
     } catch {
-      // Keep defaults
+      // Non-fatal
     }
-  }, [selectedHrEmail]);
+  }, [
+    employeeId,
+    employeeProfile?.officeIds,
+    employeeProfile?.assignedOffices,
+    employeeProfile?.officeLocationId,
+    employeeProfile?.primaryOfficeId,
+  ]);
 
   // 2. Load Employee Exception History
   const loadExceptionHistory = useCallback(async () => {
@@ -157,11 +180,12 @@ export default function MsgToHrScreen() {
           employeeEmail,
           employeeId,
           dateStr: requestDate.trim(),
+          requesterRole: user?.appRole || approvers?.role || 'EMPLOYEE',
         },
       });
 
       setRequestSuccess(
-        `Your request for +${hours}h on ${requestDate.trim()} has been sent to HR (${targetHrEmail}). You will receive a notification once HR reviews it.`,
+        `Your request for +${hours}h on ${requestDate.trim()} has been submitted for approval. You will receive a notification once reviewed.`,
       );
       setReason('');
       await loadExceptionHistory();
@@ -235,78 +259,56 @@ export default function MsgToHrScreen() {
                 </View>
               ) : null}
 
-              {/* Form Input 1: HR Recipient */}
-              <Text style={styles.fieldLabel}>Send Request to HR Email *</Text>
-              {!useCustomHrEmail ? (
-                <View style={styles.hrChipsRow}>
-                  {hrStaffList.map((hr) => {
-                    const isSelected = selectedHrEmail.toLowerCase() === hr.email.toLowerCase();
-                    return (
-                      <TouchableOpacity
-                        key={hr.email}
-                        style={[styles.hrChip, isSelected && styles.hrChipSelected]}
-                        onPress={() => setSelectedHrEmail(hr.email)}
-                        activeOpacity={0.7}
-                      >
-                        <MaterialCommunityIcons
-                          name={isSelected ? 'account-check' : 'account-outline'}
-                          size={16}
-                          color={isSelected ? '#7C3AED' : '#64748B'}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.hrChipName, isSelected && styles.hrChipNameSelected]}>
-                            {hr.name}
-                          </Text>
-                          <Text style={[styles.hrChipEmail, isSelected && styles.hrChipEmailSelected]}>
-                            {hr.email}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                  <TouchableOpacity
-                    style={styles.customEmailToggle}
-                    onPress={() => setUseCustomHrEmail(true)}
-                  >
-                    <Text style={styles.customEmailToggleText}>+ Enter different HR email</Text>
-                  </TouchableOpacity>
+              {/* Hierarchy Approval Routing Banner */}
+              <View style={styles.hrChip}>
+                <MaterialCommunityIcons name="account-check-outline" size={18} color="#7C3AED" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.hrChipName}>Automatic Approval Routing</Text>
+                  <Text style={styles.hrChipEmail}>
+                    {(() => {
+                      const r = (approvers?.role || user?.appRole || 'EMPLOYEE').toUpperCase();
+                      if (r.includes('HR') || r.includes('ADMIN')) {
+                        return 'Sent directly to All Administrators (Admin approval only)';
+                      }
+                      if (r.includes('MANAGER')) {
+                        const hrNames = (approvers?.locationHrs || []).map((h) => h.name).join(', ');
+                        return `Sent to ${hrNames || 'Location HR'} & Administrators`;
+                      }
+                      const mgrLabel = approvers?.manager ? `Manager ${approvers.manager.name}` : 'Assigned Manager';
+                      const hrNames = (approvers?.locationHrs || []).map((h) => h.name).join(', ');
+                      return `Sent to ${mgrLabel} & ${hrNames || 'Location HR'}`;
+                    })()}
+                  </Text>
                 </View>
-              ) : (
-                <View>
+              </View>
+
+              {hrStaffList.length === 0 && !selectedHrEmail && (
+                <View style={{ marginTop: 10 }}>
+                  <Text style={styles.fieldLabel}>Approving Contact Email *</Text>
                   <View style={styles.inputWrap}>
                     <MaterialCommunityIcons name="email-outline" size={20} color="#64748B" style={styles.inputIcon} />
                     <RNTextInput
                       style={styles.textInput}
                       placeholder="e.g. hr@company.com"
                       placeholderTextColor="#94A3B8"
-                      value={customHrEmail}
-                      onChangeText={setCustomHrEmail}
+                      value={useCustomHrEmail ? customHrEmail : selectedHrEmail}
+                      onChangeText={(txt) => {
+                        setUseCustomHrEmail(true);
+                        setCustomHrEmail(txt);
+                      }}
                       autoCapitalize="none"
                       keyboardType="email-address"
                     />
                   </View>
-                  <TouchableOpacity
-                    style={styles.customEmailToggle}
-                    onPress={() => setUseCustomHrEmail(false)}
-                  >
-                    <Text style={styles.customEmailToggleText}>← Select from known HR staff</Text>
-                  </TouchableOpacity>
                 </View>
               )}
 
               {/* Form Input 2: Attendance Date */}
-              <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Applicable Date (YYYY-MM-DD) *</Text>
-              <View style={styles.inputWrap}>
-                <MaterialCommunityIcons name="calendar-month-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                <RNTextInput
-                  style={styles.textInput}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor="#94A3B8"
-                  value={requestDate}
-                  onChangeText={setRequestDate}
-                  maxLength={10}
-                />
-              </View>
+              <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Applicable Date *</Text>
+              <DatePickerField
+                value={requestDate}
+                onChange={setRequestDate}
+              />
               <View style={styles.quickDateRow}>
                 <TouchableOpacity
                   style={[styles.quickDateChip, requestDate === getTodayDateStr() && styles.quickDateChipActive]}
@@ -380,7 +382,7 @@ export default function MsgToHrScreen() {
                 ) : (
                   <>
                     <MaterialCommunityIcons name="send" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-                    <Text style={styles.submitBtnText}>Send Request to HR</Text>
+                    <Text style={styles.submitBtnText}>Send Request</Text>
                   </>
                 )}
               </TouchableOpacity>

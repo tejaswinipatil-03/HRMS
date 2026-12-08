@@ -34,9 +34,10 @@ import { recordDeactivation, recordReactivation } from '../../../utils/deactivat
 import { fetchOffices } from '../../geofence/services/geofenceService';
 import type { Office } from '../../geofence/types/geofence';
 import {
-  isEmployeeInAnyOffice,
+  filterEmployeesForViewerScope,
   isEmployeeInOffice,
   resolveHrAssignedOffices,
+  type HrOfficeScopeResult,
 } from '../../../utils/officeJurisdiction';
 import type {
   Department,
@@ -63,10 +64,10 @@ export default function EmployeeListPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
 
-  // HR Office Jurisdiction Scope State
+  // HR / Manager Scope State
+  const [viewerScope, setViewerScope] = useState<HrOfficeScopeResult | null>(null);
   const [isHrScoped, setIsHrScoped] = useState(false);
   const [hrJurisdictionLabel, setHrJurisdictionLabel] = useState('');
-  const [hrOffices, setHrOffices] = useState<Office[]>([]);
 
   // Filter state
   const [allOffices, setAllOffices] = useState<Office[]>([]);
@@ -108,11 +109,11 @@ export default function EmployeeListPage() {
         setRoles(rolesData);
         setAllOffices(officesData as any);
 
-        const hrScope = await resolveHrAssignedOffices(user, officesData as any);
-        if (mounted && user?.appRole === 'HR' && hrScope.isScoped) {
+        const scope = await resolveHrAssignedOffices(user, officesData as any);
+        if (mounted && (user?.appRole === 'HR' || user?.appRole === 'MANAGER') && scope.isScoped) {
+          setViewerScope(scope);
           setIsHrScoped(true);
-          setHrJurisdictionLabel(hrScope.jurisdictionLabel);
-          setHrOffices(hrScope.assignedOffices);
+          setHrJurisdictionLabel(scope.jurisdictionLabel);
         }
       })
       .catch((err: unknown) => {
@@ -155,8 +156,8 @@ export default function EmployeeListPage() {
       if (targetOff) {
         list = list.filter((emp) => isEmployeeInOffice(emp, targetOff));
       }
-    } else if (isHrScoped && hrOffices.length > 0) {
-      list = list.filter((emp) => isEmployeeInAnyOffice(emp, hrOffices));
+    } else if (isHrScoped && viewerScope) {
+      list = filterEmployeesForViewerScope(list, viewerScope);
     }
 
     if (departmentId) {
@@ -186,7 +187,7 @@ export default function EmployeeListPage() {
     }
 
     return list;
-  }, [allEmployees, officeId, allOffices, isHrScoped, hrOffices, departmentId, roleId, status, debouncedSearch]);
+  }, [allEmployees, officeId, allOffices, isHrScoped, viewerScope, departmentId, roleId, status, debouncedSearch]);
 
   // Reset to first page whenever filter inputs change
   useEffect(() => {

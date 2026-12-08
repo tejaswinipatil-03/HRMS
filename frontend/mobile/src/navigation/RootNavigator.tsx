@@ -10,6 +10,7 @@ import ProfileScreen from '../screens/ProfileScreen';
 import NotificationsScreen from '../screens/NotificationsScreen';
 import MsgToHrScreen from '../screens/MsgToHrScreen';
 import MyAttendanceScreen from '../screens/MyAttendanceScreen';
+import LeaveManagementScreen from '../screens/LeaveManagementScreen';
 import LoginScreen from '../screens/LoginScreen';
 import ResetPasswordScreen from '../screens/ResetPasswordScreen';
 import FaceRegistrationScreen from '../screens/FaceRegistrationScreen';
@@ -20,7 +21,7 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 function ProtectedEmployeeScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <EmployeeHomeScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
@@ -30,7 +31,7 @@ function ProtectedEmployeeScreen() {
 function ProtectedHistoryScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <AttendanceHistoryScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
@@ -40,7 +41,7 @@ function ProtectedHistoryScreen() {
 function ProtectedProfileScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <ProfileScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
@@ -50,7 +51,7 @@ function ProtectedProfileScreen() {
 function ProtectedNotificationsScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <NotificationsScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
@@ -60,7 +61,7 @@ function ProtectedNotificationsScreen() {
 function ProtectedMsgToHrScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <MsgToHrScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
@@ -70,8 +71,18 @@ function ProtectedMsgToHrScreen() {
 function ProtectedMyAttendanceScreen() {
   return (
     <ProtectedRoute>
-      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR']}>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
         <MyAttendanceScreen />
+      </RoleBasedRoute>
+    </ProtectedRoute>
+  );
+}
+
+function ProtectedLeaveManagementScreen() {
+  return (
+    <ProtectedRoute>
+      <RoleBasedRoute allowedRoles={['EMPLOYEE', 'HR', 'MANAGER']}>
+        <LeaveManagementScreen />
       </RoleBasedRoute>
     </ProtectedRoute>
   );
@@ -116,6 +127,7 @@ export function RootNavigator() {
           <Stack.Screen name="Notifications" component={ProtectedNotificationsScreen} />
           <Stack.Screen name="MsgToHr" component={ProtectedMsgToHrScreen} />
           <Stack.Screen name="MyAttendance" component={ProtectedMyAttendanceScreen} />
+          <Stack.Screen name="LeaveManagement" component={ProtectedLeaveManagementScreen} />
         </>
       )}
     </Stack.Navigator>

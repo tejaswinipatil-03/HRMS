@@ -1,11 +1,22 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AppException } from '../../common/exceptions/app.exception';
 import { ErrorCodes } from '../../common/constants/error-codes';
 import { CreateExceptionDto, ExceptionType } from '../dto/create-exception.dto';
 import { ApproveExceptionDto, ApproveStatus } from '../dto/approve-exception.dto';
 import { ExceptionStatus } from '@prisma/client';
-import { NotificationClientService } from '../../notifications/notification-client.service';
+import { NotificationClientService, resolveApproverRecipient } from '../../notifications/notification-client.service';
+import {
+  EMPLOYEE_PROVIDER,
+  EmployeeProvider,
+} from '../../employee/interfaces/employee-provider.interface';
+import {
+  assertCanReviewByHierarchy,
+  dispatchHierarchyRequestNotifications,
+  matchesApproverEmailFilter,
+  resolveHierarchyRoutingPlan,
+  ReviewerAuthInfo,
+} from '../../notifications/hierarchy-routing.util';
 
 @Injectable()
 export class ExceptionsService {
@@ -14,6 +25,7 @@ export class ExceptionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationClient: NotificationClientService,
+    @Optional() @Inject(EMPLOYEE_PROVIDER) private readonly employeeProvider?: EmployeeProvider,
   ) {}
 
   async createException(dto: CreateExceptionDto) {
@@ -64,14 +76,26 @@ export class ExceptionsService {
       Number(dto.additionalMinutes) || Math.round(additionalHours * 60);
     const additionalSeconds = additionalMinutes * 60;
 
+    const approvers = this.employeeProvider?.getHierarchyApprovers
+      ? await this.employeeProvider.getHierarchyApprovers(dto.employeeId)
+      : null;
+    const requestedHrEmail = (dto.hrEmail || dto.metadata?.hrEmail || '').trim().toLowerCase();
+    const plan = resolveHierarchyRoutingPlan(approvers, requestedHrEmail, dto.metadata?.requesterRole);
+
     const metadata: Record<string, any> = {
       ...(dto.metadata || {}),
       additionalHours,
       additionalMinutes,
       additionalSeconds,
-      hrEmail: (dto.hrEmail || dto.metadata?.hrEmail || 'hr@company.com').trim().toLowerCase(),
-      employeeName: dto.metadata?.employeeName || 'Employee',
-      employeeEmail: dto.metadata?.employeeEmail || '',
+      requesterRole: plan.requesterRole,
+      approverScope: plan.approverScope,
+      targetManagerId: plan.managerId,
+      targetManagerName: plan.managerName,
+      targetManagerEmail: plan.managerEmail,
+      targetHrEmails: plan.targetHrEmails,
+      hrEmail: plan.primaryTargetEmail,
+      employeeName: dto.metadata?.employeeName || approvers?.fullName || 'Employee',
+      employeeEmail: dto.metadata?.employeeEmail || approvers?.email || '',
       dateStr: dto.attendanceDate,
     };
 
@@ -97,14 +121,11 @@ export class ExceptionsService {
       },
     });
 
-    this.logger.log(`Created attendance exception ${exception.id} for employee ${dto.employeeId}`);
+    this.logger.log(`Created attendance exception ${exception.id} for employee ${dto.employeeId} (scope=${plan.approverScope})`);
 
-    // Notify HR via notification-service (broadcast to HR or specific HR recipient)
-    const targetHrEmail = metadata.hrEmail;
+    // Notify targeted hierarchy recipients via notification-service
     const empName = metadata.employeeName || dto.employeeId;
-    void this.notificationClient.sendNotification({
-      recipientId: targetHrEmail || 'HR',
-      recipientType: 'HR',
+    void dispatchHierarchyRequestNotifications(this.notificationClient, plan, {
       type: 'SPECIAL_WORKING_HOURS_REQUEST',
       title: 'Special Working Hours Request',
       body: `Employee ${empName} requested +${additionalHours} hours for ${dto.attendanceDate}.\nMessage: ${dto.reason?.trim()}`,
@@ -113,7 +134,6 @@ export class ExceptionsService {
         employeeId: dto.employeeId,
         employeeName: empName,
         employeeEmail: metadata.employeeEmail,
-        hrEmail: targetHrEmail,
         attendanceDate: dto.attendanceDate,
         requestedHours: additionalHours,
         additionalMinutes,
@@ -126,7 +146,12 @@ export class ExceptionsService {
     return this.sanitizeException(exception);
   }
 
-  async approveException(id: string, approverUserId: string, dto: ApproveExceptionDto) {
+  async approveException(
+    id: string,
+    approverUserId: string,
+    dto: ApproveExceptionDto,
+    reviewerAuth?: ReviewerAuthInfo,
+  ) {
     let exception = await this.prisma.attendanceException.findUnique({
       where: { id },
     });
@@ -185,8 +210,13 @@ export class ExceptionsService {
       );
     }
 
-    const isApproved = dto.status === ApproveStatus.APPROVED;
     const meta = (exception.metadata as Record<string, any>) || {};
+    const candidateIds = this.employeeProvider?.resolveEmployeeIdentifiers
+      ? await this.employeeProvider.resolveEmployeeIdentifiers(exception.employeeId)
+      : [exception.employeeId];
+    assertCanReviewByHierarchy(exception.employeeId, candidateIds, meta, reviewerAuth);
+
+    const isApproved = dto.status === ApproveStatus.APPROVED;
     const additionalHours =
       meta.additionalHours ||
       (meta.additionalMinutes ? meta.additionalMinutes / 60 : 0);
@@ -244,11 +274,11 @@ export class ExceptionsService {
         },
       });
 
-      // Also notify HR so HR receives the approval notification in their notification panel
-      const targetHr = meta.hrEmail || 'HR';
+      // Also notify the targeted approver (Admin or specific HR) without leaking to unrelated HR users
+      const auditTarget = resolveApproverRecipient(meta.hrEmail);
       void this.notificationClient.sendNotification({
-        recipientId: targetHr,
-        recipientType: 'HR',
+        recipientId: auditTarget.recipientId,
+        recipientType: auditTarget.recipientType,
         type: 'SPECIAL_CONDITION_APPROVED',
         title: 'Special Condition Request Approved',
         body: `${approverName} approved the special request for ${empName} (+${additionalHours}h on ${dateFormatted}).`,
@@ -263,8 +293,9 @@ export class ExceptionsService {
           approvedBy: approverName,
           approvedByUserId: approverUserId,
           comment: dto.comment,
-          hrEmail: meta.hrEmail || 'hr@company.com',
-          to: 'Human Resources',
+          hrEmail: auditTarget.normalizedEmail,
+          recipientEmail: auditTarget.normalizedEmail,
+          to: auditTarget.recipientType === 'ADMIN' ? 'Administrators' : 'Human Resources',
           from: approverName,
         },
       });
@@ -284,11 +315,11 @@ export class ExceptionsService {
         },
       });
 
-      // Also notify HR of exception rejection
-      const targetHr = meta.hrEmail || 'HR';
+      // Also notify the targeted approver of exception rejection without leaking to unrelated HR users
+      const auditTarget = resolveApproverRecipient(meta.hrEmail);
       void this.notificationClient.sendNotification({
-        recipientId: targetHr,
-        recipientType: 'HR',
+        recipientId: auditTarget.recipientId,
+        recipientType: auditTarget.recipientType,
         type: 'SPECIAL_CONDITION_REJECTED',
         title: 'Special Condition Request Rejected',
         body: `${approverName} rejected the special request for ${empName} on ${dateFormatted}.`,
@@ -302,8 +333,9 @@ export class ExceptionsService {
           approvedBy: approverName,
           approvedByUserId: approverUserId,
           comment: dto.comment,
-          hrEmail: meta.hrEmail || 'hr@company.com',
-          to: 'Human Resources',
+          hrEmail: auditTarget.normalizedEmail,
+          recipientEmail: auditTarget.normalizedEmail,
+          to: auditTarget.recipientType === 'ADMIN' ? 'Administrators' : 'Human Resources',
           from: approverName,
         },
       });
@@ -372,11 +404,7 @@ export class ExceptionsService {
     }
 
     if (hrEmail) {
-      const hrLower = hrEmail.trim().toLowerCase();
-      list = list.filter((ex) => {
-        const meta = (ex.metadata as Record<string, any>) || {};
-        return !meta.hrEmail || meta.hrEmail.toLowerCase() === hrLower;
-      });
+      list = list.filter((ex) => matchesApproverEmailFilter(undefined, ex.metadata, hrEmail));
     }
 
     return list.map((ex) => this.sanitizeException(ex));

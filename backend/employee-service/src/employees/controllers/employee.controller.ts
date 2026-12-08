@@ -27,40 +27,7 @@ import { ApiMessage } from '../../common/decorators/api-message.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { AppException } from '../../common/exceptions/app.exception';
 import { ErrorCodes } from '../../common/constants/error-codes';
-
-function extractUserFromRequest(req: Request): { userId?: string; email?: string; employeeId?: string; roles: string[] } {
-  let userId = (req.headers['x-user-id'] as string) || undefined;
-  let employeeId = (req.headers['x-employee-id'] as string) || undefined;
-  let email = (req.headers['x-email'] as string) || undefined;
-  let roles: string[] = [];
-
-  const rawRoles = req.headers['x-user-roles'];
-  if (typeof rawRoles === 'string') {
-    roles = rawRoles.replace(/[\[\]"'\\]/g, '').split(',').map((r) => r.trim()).filter(Boolean);
-  } else if (Array.isArray(rawRoles)) {
-    roles = rawRoles.map(String);
-  }
-
-  const authHeader = req.headers['authorization'] || req.headers['Authorization'];
-  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.slice(7).trim();
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payloadJson = Buffer.from(parts[1], 'base64').toString('utf-8');
-        const payload = JSON.parse(payloadJson);
-        if (payload.sub && !userId) userId = payload.sub;
-        if (payload.email && !email) email = payload.email;
-        if (payload.employeeId && !employeeId) employeeId = payload.employeeId;
-        if (Array.isArray(payload.roles) && roles.length === 0) roles = payload.roles;
-      }
-    } catch {
-      // Ignore token parse error
-    }
-  }
-
-  return { userId, email, employeeId, roles };
-}
+import { extractUserFromRequest } from '../../common/utils/request-user.util';
 
 interface UploadedMulterFile {
   buffer: Buffer;
@@ -100,6 +67,20 @@ export class EmployeeController {
   @ApiOperation({ summary: 'List HR staff members for employee contact and requests' })
   async getHrStaff() {
     return this.employeeService.getHrStaff();
+  }
+
+  @Get('managers')
+  @Public()
+  @ApiOperation({ summary: 'List active employees with MANAGER role' })
+  async getManagers(@Query('departmentId') departmentId?: string) {
+    return this.employeeService.getManagers(departmentId);
+  }
+
+  @Get(':id/approvers')
+  @Public()
+  @ApiOperation({ summary: 'Resolve assigned manager, location HRs, and admins for an employee' })
+  async getHierarchyApprovers(@Param('id') id: string) {
+    return this.employeeService.getHierarchyApprovers(id);
   }
 
   @Get('me')

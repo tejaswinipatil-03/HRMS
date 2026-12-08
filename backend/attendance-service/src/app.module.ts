@@ -6,6 +6,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import configuration, { AppConfig } from './config/configuration';
 import { DatabaseModule } from './database/database.module';
 import { AttendanceModule } from './attendance/attendance.module';
+import { LeaveModule } from './leave/leave.module';
 import { HealthModule } from './health/health.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { EmployeeAuthGuard } from './common/guards/employee-auth.guard';
@@ -30,6 +31,7 @@ import { ResponseEnvelopeInterceptor } from './common/interceptors/response-enve
     }),
     DatabaseModule,
     AttendanceModule,
+    LeaveModule,
     HealthModule,
     NotificationsModule,
   ],

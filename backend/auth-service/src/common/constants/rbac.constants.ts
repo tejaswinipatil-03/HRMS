@@ -9,6 +9,7 @@ export const IS_PUBLIC_KEY = 'isPublic';
  */
 export const ROLE_NAMES = {
   EMPLOYEE: 'EMPLOYEE',
+  MANAGER: 'MANAGER',
   HR_ADMIN: 'HR_ADMIN',
   SUPER_ADMIN: 'SUPER_ADMIN',
 } as const;

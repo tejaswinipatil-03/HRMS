@@ -100,19 +100,23 @@ export class NotificationsController {
   @ApiOperation({ summary: 'Real-time Server-Sent Events (SSE) notification stream for web and mobile' })
   @ApiQuery({ name: 'recipientId', required: false, type: String })
   @ApiQuery({ name: 'email', required: false, type: String })
+  @ApiQuery({ name: 'role', required: false, type: String })
   stream(
     @Query('recipientId') recipientId?: string,
     @Query('email') email?: string,
+    @Query('role') role?: string,
     @Req() req?: Request,
   ): Observable<MessageEvent> {
     const headerUserId = req?.headers['x-user-id'] as string;
     const headerEmpId = req?.headers['x-employee-id'] as string;
     const headerEmail = req?.headers['x-email'] as string;
+    const headerRole = req?.headers['x-roles'] as string;
 
     const effectiveId = recipientId || headerEmpId || headerUserId || 'ALL';
     const effectiveEmail = email || headerEmail;
+    const effectiveRole = role || headerRole;
 
-    return this.sseService.getRecipientStream(effectiveId, effectiveEmail);
+    return this.sseService.getRecipientStream(effectiveId, effectiveEmail, effectiveRole);
   }
 
   @Get(':id')

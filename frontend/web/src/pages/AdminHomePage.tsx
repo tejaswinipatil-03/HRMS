@@ -3,28 +3,40 @@ import { useNavigate } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
-import CardActions from '@mui/material/CardActions';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
+import Divider from '@mui/material/Divider';
 import Paper from '@mui/material/Paper';
+import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import BeachAccessIcon from '@mui/icons-material/BeachAccess';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import EventAvailableIcon from '@mui/icons-material/EventAvailable';
+import FactCheckIcon from '@mui/icons-material/FactCheck';
+import LocationOnIcon from '@mui/icons-material/LocationOn';
 import PeopleIcon from '@mui/icons-material/People';
 import PersonAddIcon from '@mui/icons-material/PersonAdd';
-import CloudUploadIcon from '@mui/icons-material/CloudUpload';
-import LocationOnIcon from '@mui/icons-material/LocationOn';
-import AddLocationAltIcon from '@mui/icons-material/AddLocationAlt';
-import AssessmentIcon from '@mui/icons-material/Assessment';
-import NotificationsIcon from '@mui/icons-material/Notifications';
-import CorporateFareIcon from '@mui/icons-material/CorporateFare';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import TableChartIcon from '@mui/icons-material/TableChart';
 import SecurityIcon from '@mui/icons-material/Security';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { PATHS } from '../routes/paths';
 import { api } from '../api/client';
+import { attendanceApi } from '../api/attendanceApi';
+import {
+  fetchCompOffRequests,
+  fetchLeaves,
+  fetchTodayApprovedLeaves,
+} from '../features/leave/services/leaveService';
+
+interface PendingPreviewItem {
+  id: string;
+  kind: 'LEAVE' | 'COMP_OFF' | 'HOURS';
+  employeeName: string;
+  summary: string;
+  createdAt: string;
+}
 
 export default function AdminHomePage() {
   const navigate = useNavigate();
@@ -35,23 +47,70 @@ export default function AdminHomePage() {
     employeeCount: 0,
     officeCount: 0,
     departmentCount: 0,
+    onLeaveToday: 0,
+    pendingApprovals: 0,
   });
+  const [pendingPreview, setPendingPreview] = useState<PendingPreviewItem[]>([]);
 
-  // Load consolidated admin metrics once - avoid downloading full lists or repeated requests
   const loadMetrics = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
-      const res = await api.get('/admin/stats');
-      const data = res.data?.data || res.data || {};
+      const [statsRes, leavesTodayRes, pendingLeavesRes, pendingCompOffsRes, pendingExceptionsRes] =
+        await Promise.allSettled([
+          api.get('/admin/stats'),
+          fetchTodayApprovedLeaves(),
+          fetchLeaves({ status: 'PENDING' }),
+          fetchCompOffRequests({ status: 'PENDING' }),
+          attendanceApi.listExceptions({ status: 'PENDING' }),
+        ]);
+
+      const data =
+        statsRes.status === 'fulfilled'
+          ? statsRes.value.data?.data || statsRes.value.data || {}
+          : {};
+      const leavesToday = leavesTodayRes.status === 'fulfilled' ? leavesTodayRes.value : [];
+      const pendingLeaves = pendingLeavesRes.status === 'fulfilled' ? pendingLeavesRes.value : [];
+      const pendingCompOffs = pendingCompOffsRes.status === 'fulfilled' ? pendingCompOffsRes.value : [];
+      const pendingExceptions = pendingExceptionsRes.status === 'fulfilled' ? pendingExceptionsRes.value : [];
+
+      const previewItems: PendingPreviewItem[] = [
+        ...pendingLeaves.map((l) => ({
+          id: l.id,
+          kind: 'LEAVE' as const,
+          employeeName: String(l.metadata?.employeeName || l.employeeId),
+          summary: `${l.leaveType.replace('_', ' ')} • ${l.totalDays}d (${String(l.startDate).slice(0, 10)})`,
+          createdAt: l.createdAt,
+        })),
+        ...pendingCompOffs.map((c) => ({
+          id: c.id,
+          kind: 'COMP_OFF' as const,
+          employeeName: String(c.metadata?.employeeName || c.employeeId),
+          summary: `Comp-Off Grant • +${c.daysRequested}d (Worked ${String(c.workedDate).slice(0, 10)})`,
+          createdAt: c.createdAt,
+        })),
+        ...pendingExceptions.map((ex: any) => ({
+          id: ex.id,
+          kind: 'HOURS' as const,
+          employeeName: String(ex.metadata?.employeeName || ex.employeeId),
+          summary: `Special Hours • +${ex.metadata?.additionalHours ?? 0}h`,
+          createdAt: ex.createdAt || ex.requestedAt || new Date().toISOString(),
+        })),
+      ]
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, 5);
+
+      setPendingPreview(previewItems);
       setStats({
         employeeCount: typeof data.employeeCount === 'number' ? data.employeeCount : 0,
         officeCount: typeof data.officeCount === 'number' ? data.officeCount : 0,
         departmentCount: typeof data.departmentCount === 'number' ? data.departmentCount : 0,
+        onLeaveToday: leavesToday.length,
+        pendingApprovals: pendingLeaves.length + pendingCompOffs.length + pendingExceptions.length,
       });
     } catch {
-      // Non-fatal if backend is briefly warming up
+      // Non-fatal
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -59,21 +118,15 @@ export default function AdminHomePage() {
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      if (mounted) await loadMetrics();
-    })();
-    return () => {
-      mounted = false;
-    };
+    void loadMetrics();
   }, [loadMetrics]);
 
   return (
     <DashboardLayout
-      title="Admin Dashboard"
-      subtitle="Workforce Administration, Workplace Geofences, System Controls & Live Operations"
+      title="Command Center"
+      subtitle="Organization health, pending leave & comp-off approvals, and quick controls"
     >
-      {/* Top Action Bar & Quick Shortcuts */}
+      {/* Focused Header Actions (Max 3 high-frequency actions) */}
       <Box
         sx={{
           display: 'flex',
@@ -87,14 +140,14 @@ export default function AdminHomePage() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
           <Chip
             icon={<SecurityIcon fontSize="small" />}
-            label="Administrator Privileges Active"
+            label="Admin Mode"
             color="primary"
             variant="outlined"
-            sx={{ fontWeight: 600, py: 1.5 }}
+            sx={{ fontWeight: 600 }}
           />
           <Button
             size="small"
-            startIcon={refreshing ? <CircularProgress size={16} color="inherit" /> : <RefreshIcon />}
+            startIcon={refreshing ? <CircularProgress size={15} color="inherit" /> : <RefreshIcon />}
             onClick={() => void loadMetrics(true)}
             disabled={refreshing}
             sx={{ textTransform: 'none' }}
@@ -103,10 +156,16 @@ export default function AdminHomePage() {
           </Button>
         </Box>
 
-        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', gap: 1.25, flexWrap: 'wrap' }}>
           <Button
             variant="contained"
-            color="primary"
+            startIcon={<FactCheckIcon />}
+            onClick={() => navigate(PATHS.approvals)}
+          >
+            Approvals ({stats.pendingApprovals})
+          </Button>
+          <Button
+            variant="outlined"
             startIcon={<PersonAddIcon />}
             onClick={() => navigate(PATHS.addEmployee)}
           >
@@ -114,321 +173,269 @@ export default function AdminHomePage() {
           </Button>
           <Button
             variant="outlined"
-            startIcon={<CloudUploadIcon />}
-            onClick={() => navigate(PATHS.importEmployees)}
+            startIcon={<EventAvailableIcon />}
+            onClick={() => navigate(PATHS.leaveManagement)}
           >
-            Bulk Import CSV
-          </Button>
-          <Button
-            variant="outlined"
-            startIcon={<AddLocationAltIcon />}
-            onClick={() => navigate(PATHS.addGeofence)}
-          >
-            New Office
-          </Button>
-          <Button
-            variant="outlined"
-            color="secondary"
-            startIcon={<AssessmentIcon />}
-            onClick={() => navigate(PATHS.hr)}
-          >
-            Live Monitor (HR)
+            Leave Policies
           </Button>
         </Box>
       </Box>
 
-      {/* KPI Summary Cards */}
+      {/* 4 High-Signal KPI Cards */}
       <Box
         sx={{
           display: 'grid',
           gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: 'repeat(4, 1fr)' },
           gap: 2.5,
-          mb: 4,
+          mb: 3.5,
         }}
       >
-        {/* KPI 1: Employees */}
         <Paper
           variant="outlined"
+          onClick={() => navigate(PATHS.employees)}
           sx={{
             p: 2.5,
             borderRadius: 2.5,
-            borderColor: 'divider',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
             '&:hover': { borderColor: 'primary.main', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
           }}
         >
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
               Total Employees
             </Typography>
-            <Box sx={{ p: 1, borderRadius: 2, bgcolor: 'primary.50', color: 'primary.main' }}>
+            <Box sx={{ p: 0.9, borderRadius: 2, bgcolor: '#eff6ff', color: 'primary.main' }}>
               <PeopleIcon fontSize="small" />
             </Box>
           </Box>
-          <Typography variant="h4" sx={{ fontWeight: 800, color: 'text.primary', mb: 1, letterSpacing: '-0.02em' }}>
+          <Typography variant="h4" sx={{ fontWeight: 800, mb: 0.5 }}>
             {loading ? <CircularProgress size={24} /> : stats.employeeCount}
           </Typography>
-          <Button
-            size="small"
-            endIcon={<ArrowForwardIcon fontSize="small" />}
-            onClick={() => navigate(PATHS.employees)}
-            sx={{ alignSelf: 'flex-start', p: 0, textTransform: 'none', fontWeight: 600 }}
-          >
-            Manage staff profiles
-          </Button>
+          <Typography variant="caption" color="text.secondary">
+            Across {stats.departmentCount} active departments
+          </Typography>
         </Paper>
 
-        {/* KPI 2: Offices & Geofences */}
         <Paper
           variant="outlined"
+          onClick={() => navigate(PATHS.geofences)}
           sx={{
             p: 2.5,
             borderRadius: 2.5,
-            borderColor: 'divider',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
             '&:hover': { borderColor: 'success.main', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
           }}
         >
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
               Workplace Offices
             </Typography>
-            <Box sx={{ p: 1, borderRadius: 2, bgcolor: 'success.50', color: 'success.main' }}>
+            <Box sx={{ p: 0.9, borderRadius: 2, bgcolor: '#ecfdf5', color: 'success.main' }}>
               <LocationOnIcon fontSize="small" />
             </Box>
           </Box>
-          <Typography variant="h4" sx={{ fontWeight: 800, color: 'text.primary', mb: 1, letterSpacing: '-0.02em' }}>
+          <Typography variant="h4" sx={{ fontWeight: 800, mb: 0.5 }}>
             {loading ? <CircularProgress size={24} /> : stats.officeCount}
           </Typography>
-          <Button
-            size="small"
-            endIcon={<ArrowForwardIcon fontSize="small" />}
-            onClick={() => navigate(PATHS.geofences)}
-            sx={{ alignSelf: 'flex-start', p: 0, textTransform: 'none', fontWeight: 600, color: 'success.main' }}
-          >
-            Geofence boundaries
-          </Button>
-        </Paper>
-
-        {/* KPI 3: Departments */}
-        <Paper
-          variant="outlined"
-          sx={{
-            p: 2.5,
-            borderRadius: 2.5,
-            borderColor: 'divider',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
-            '&:hover': { borderColor: 'secondary.main', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
-          }}
-        >
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
-              Active Departments
-            </Typography>
-            <Box sx={{ p: 1, borderRadius: 2, bgcolor: 'secondary.50', color: 'secondary.main' }}>
-              <CorporateFareIcon fontSize="small" />
-            </Box>
-          </Box>
-          <Typography variant="h4" sx={{ fontWeight: 800, color: 'text.primary', mb: 1, letterSpacing: '-0.02em' }}>
-            {loading ? <CircularProgress size={24} /> : stats.departmentCount}
-          </Typography>
           <Typography variant="caption" color="text.secondary">
-            Structured business units
+            Geofence-protected sites
           </Typography>
         </Paper>
 
-        {/* KPI 4: System Status */}
         <Paper
           variant="outlined"
+          onClick={() => navigate(PATHS.leaveManagement)}
           sx={{
             p: 2.5,
             borderRadius: 2.5,
-            borderColor: 'divider',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
-            '&:hover': { borderColor: 'info.main', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+            '&:hover': { borderColor: '#6366f1', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
           }}
         >
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
-              System Status
+              On Leave Today
             </Typography>
-            <Box sx={{ p: 1, borderRadius: 2, bgcolor: 'info.50', color: 'info.main' }}>
-              <CheckCircleIcon fontSize="small" />
+            <Box sx={{ p: 0.9, borderRadius: 2, bgcolor: '#eef2ff', color: '#4f46e5' }}>
+              <BeachAccessIcon fontSize="small" />
             </Box>
           </Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, my: 0.5 }}>
-            <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'success.main' }} />
-            <Typography variant="h6" sx={{ fontWeight: 700, color: 'success.main' }}>
-              Operational
-            </Typography>
-          </Box>
+          <Typography variant="h4" sx={{ fontWeight: 800, mb: 0.5 }}>
+            {loading ? <CircularProgress size={24} /> : stats.onLeaveToday}
+          </Typography>
           <Typography variant="caption" color="text.secondary">
-            All microservices online
+            Approved employee leaves active today
+          </Typography>
+        </Paper>
+
+        <Paper
+          variant="outlined"
+          onClick={() => navigate(PATHS.approvals)}
+          sx={{
+            p: 2.5,
+            borderRadius: 2.5,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+            '&:hover': { borderColor: 'warning.main', boxShadow: '0 4px 12px rgba(0,0,0,0.04)' },
+          }}
+        >
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
+              Pending Approvals
+            </Typography>
+            <Box sx={{ p: 0.9, borderRadius: 2, bgcolor: '#fffbeb', color: 'warning.main' }}>
+              <FactCheckIcon fontSize="small" />
+            </Box>
+          </Box>
+          <Typography variant="h4" sx={{ fontWeight: 800, mb: 0.5 }}>
+            {loading ? <CircularProgress size={24} /> : stats.pendingApprovals}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            Leave, Comp-Off & Special Hours
           </Typography>
         </Paper>
       </Box>
 
-      {/* Main Administrative Modules Grid */}
-      <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
-        Management Modules
-      </Typography>
-
+      {/* Actionable Two-Column Workspace */}
       <Box
         sx={{
           display: 'grid',
-          gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+          gridTemplateColumns: { xs: '1fr', lg: '2fr 1fr' },
           gap: 3,
         }}
       >
-        {/* Module 1: Employee Management */}
-        <Card variant="outlined" sx={{ borderRadius: 3, display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <CardContent sx={{ flex: 1, p: 3, pb: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Box sx={{ p: 1.25, borderRadius: 2, bgcolor: 'primary.light', color: 'primary.main', opacity: 0.9 }}>
-                <PeopleIcon sx={{ fontSize: 28 }} />
-              </Box>
+        {/* Left: Pending Approvals Queue Preview */}
+        <Card variant="outlined" sx={{ borderRadius: 3 }}>
+          <CardContent sx={{ p: 3 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
               <Box>
                 <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                  Employee Management
+                  Awaiting Review
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Workforce directory, accounts & roles
+                  Latest Leave, Comp-Off, and Special Hours requests
                 </Typography>
               </Box>
+              <Button
+                size="small"
+                endIcon={<ArrowForwardIcon />}
+                onClick={() => navigate(PATHS.approvals)}
+                sx={{ textTransform: 'none', fontWeight: 700 }}
+              >
+                Open Inbox
+              </Button>
             </Box>
+
+            <Divider sx={{ mb: 2 }} />
+
+            {loading ? (
+              <Box sx={{ py: 4, display: 'flex', justifyContent: 'center' }}>
+                <CircularProgress size={24} />
+              </Box>
+            ) : pendingPreview.length === 0 ? (
+              <Box sx={{ py: 4, textAlign: 'center' }}>
+                <CheckCircleIcon sx={{ fontSize: 36, color: 'success.main', mb: 1 }} />
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  All caught up!
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  No pending leave, comp-off, or attendance requests right now.
+                </Typography>
+              </Box>
+            ) : (
+              <Stack spacing={1.25}>
+                {pendingPreview.map((item) => (
+                  <Paper
+                    key={`${item.kind}-${item.id}`}
+                    variant="outlined"
+                    onClick={() => navigate(PATHS.approvals)}
+                    sx={{
+                      p: 1.75,
+                      borderRadius: 2,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1.5,
+                      '&:hover': { bgcolor: '#f8fafc', borderColor: 'primary.main' },
+                    }}
+                  >
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700 }}>
+                        {item.employeeName}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                        {item.summary}
+                      </Typography>
+                    </Box>
+                    <Chip
+                      label={item.kind === 'COMP_OFF' ? 'Comp-Off' : item.kind === 'LEAVE' ? 'Leave' : 'Hours'}
+                      size="small"
+                      color={item.kind === 'COMP_OFF' ? 'info' : item.kind === 'LEAVE' ? 'warning' : 'secondary'}
+                      sx={{ fontWeight: 700 }}
+                    />
+                  </Paper>
+                ))}
+              </Stack>
+            )}
           </CardContent>
-          <CardActions sx={{ p: 3, pt: 1, gap: 1.5, flexWrap: 'wrap' }}>
-            <Button
-              variant="contained"
-              onClick={() => navigate(PATHS.employees)}
-            >
-              Employee Directory
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<PersonAddIcon />}
-              onClick={() => navigate(PATHS.addEmployee)}
-            >
-              Add Employee
-            </Button>
-            <Button
-              variant="text"
-              startIcon={<CloudUploadIcon />}
-              onClick={() => navigate(PATHS.importEmployees)}
-            >
-              Bulk Import
-            </Button>
-          </CardActions>
         </Card>
 
-        {/* Module 2: Geofences & Workplace Boundaries */}
-        <Card variant="outlined" sx={{ borderRadius: 3, display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <CardContent sx={{ flex: 1, p: 3, pb: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Box sx={{ p: 1.25, borderRadius: 2, bgcolor: 'rgba(46, 125, 50, 0.1)', color: '#2e7d32' }}>
-                <LocationOnIcon sx={{ fontSize: 28 }} />
-              </Box>
-              <Box>
-                <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                  Geofences & Office Boundaries
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Office locations & boundary perimeters
-                </Typography>
-              </Box>
-            </Box>
-          </CardContent>
-          <CardActions sx={{ p: 3, pt: 1, gap: 1.5, flexWrap: 'wrap' }}>
-            <Button
-              variant="contained"
-              color="success"
-              onClick={() => navigate(PATHS.geofences)}
-            >
-              Manage Geofences
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<AddLocationAltIcon />}
-              onClick={() => navigate(PATHS.addGeofence)}
-            >
-              New Office Location
-            </Button>
-          </CardActions>
-        </Card>
+        {/* Right: System & Operations Snapshot */}
+        <Card variant="outlined" sx={{ borderRadius: 3 }}>
+          <CardContent sx={{ p: 3 }}>
+            <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+              Operations Snapshot
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+              Direct jumps for common tasks
+            </Typography>
 
-        {/* Module 3: HR Dashboard & Live Attendance */}
-        <Card variant="outlined" sx={{ borderRadius: 3, display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <CardContent sx={{ flex: 1, p: 3, pb: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Box sx={{ p: 1.25, borderRadius: 2, bgcolor: 'rgba(156, 39, 176, 0.1)', color: '#9c27b0' }}>
-                <AssessmentIcon sx={{ fontSize: 28 }} />
-              </Box>
-              <Box>
-                <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                  HR Live Monitor & Attendance
+            <Stack spacing={1.5}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f0fdf4', borderColor: '#bbf7d0' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <CheckCircleIcon fontSize="small" color="success" />
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#166534' }}>
+                    All Microservices Operational
+                  </Typography>
+                </Box>
+                <Typography variant="caption" sx={{ color: '#15803d' }}>
+                  Auth, Attendance, Leave, Geofence, Employee & Notifications online
                 </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Real-time attendance tracking & logs
-                </Typography>
-              </Box>
-            </Box>
-          </CardContent>
-          <CardActions sx={{ p: 3, pt: 1, gap: 1.5, flexWrap: 'wrap' }}>
-            <Button
-              variant="contained"
-              color="secondary"
-              onClick={() => navigate(PATHS.hr)}
-            >
-              Open HR Live Dashboard
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<TableChartIcon />}
-              onClick={() => navigate(PATHS.attendanceReports)}
-            >
-              Attendance Reports
-            </Button>
-          </CardActions>
-        </Card>
+              </Paper>
 
-        {/* Module 4: Notifications & Broadcasts */}
-        <Card variant="outlined" sx={{ borderRadius: 3, display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <CardContent sx={{ flex: 1, p: 3, pb: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Box sx={{ p: 1.25, borderRadius: 2, bgcolor: 'rgba(237, 108, 2, 0.1)', color: '#ed6c02' }}>
-                <NotificationsIcon sx={{ fontSize: 28 }} />
-              </Box>
-              <Box>
-                <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                  Notifications & Broadcasts
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Company alerts & event notifications
-                </Typography>
-              </Box>
-            </Box>
+              <Button
+                fullWidth
+                variant="outlined"
+                endIcon={<ArrowForwardIcon />}
+                onClick={() => navigate(PATHS.hr)}
+                sx={{ justifyContent: 'space-between', py: 1.2, borderRadius: 2 }}
+              >
+                Live Attendance Monitor
+              </Button>
+              <Button
+                fullWidth
+                variant="outlined"
+                endIcon={<ArrowForwardIcon />}
+                onClick={() => navigate(PATHS.importEmployees)}
+                sx={{ justifyContent: 'space-between', py: 1.2, borderRadius: 2 }}
+              >
+                Bulk Import Employees (CSV)
+              </Button>
+              <Button
+                fullWidth
+                variant="outlined"
+                endIcon={<ArrowForwardIcon />}
+                onClick={() => navigate(PATHS.attendanceReports)}
+                sx={{ justifyContent: 'space-between', py: 1.2, borderRadius: 2 }}
+              >
+                Attendance & Leave Reports
+              </Button>
+            </Stack>
           </CardContent>
-          <CardActions sx={{ p: 3, pt: 1, gap: 1.5, flexWrap: 'wrap' }}>
-            <Button
-              variant="contained"
-              color="warning"
-              onClick={() => navigate(PATHS.notifications)}
-            >
-              Notification Center
-            </Button>
-          </CardActions>
         </Card>
       </Box>
     </DashboardLayout>
