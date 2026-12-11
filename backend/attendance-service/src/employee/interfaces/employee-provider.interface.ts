@@ -47,12 +47,24 @@ export interface HierarchyApproversInfo {
   }>;
 }
 
+export interface EmployeeSettlementSummary {
+  employeeCode: string;
+  id?: string;
+  fullName?: string;
+  email?: string;
+  employmentStatus?: string;
+  dateOfJoining?: string | null;
+  deactivatedAt?: string | null;
+  officeIds?: string[];
+}
+
 export interface EmployeeProvider {
   isAssignedToOffice(employeeId: string, officeId: string): Promise<boolean>;
   resolveEmployeeIdentifiers?(employeeId: string): Promise<string[]>;
   getEmployeeContactInfo?(employeeId: string): Promise<EmployeeContactInfo | null>;
   getHierarchyApprovers?(employeeId: string): Promise<HierarchyApproversInfo | null>;
   setEmployeeLeaveStatus?(employeeId: string, status: 'ON_LEAVE' | 'ACTIVE'): Promise<boolean>;
+  listEmployeesForSettlement?(companyId?: string): Promise<EmployeeSettlementSummary[]>;
 }
 
 export const EMPLOYEE_PROVIDER = Symbol('EMPLOYEE_PROVIDER');

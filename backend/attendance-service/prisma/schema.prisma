@@ -245,6 +245,11 @@ model LeavePolicy {
   excludeWeekends      Boolean   @default(true) @map("exclude_weekends")
   excludeHolidays      Boolean   @default(true) @map("exclude_holidays")
   compOffExpiryDays    Int?      @map("comp_off_expiry_days")
+  allowYearEndReset    Boolean   @default(true) @map("allow_year_end_reset")
+  allowCarryForward    Boolean   @default(true) @map("allow_carry_forward")
+  allowEncashment      Boolean   @default(true) @map("allow_encashment")
+  maxCarryForwardDays  Float?    @map("max_carry_forward_days")
+  maxEncashmentDays    Float?    @map("max_encashment_days")
   isActive             Boolean   @default(true) @map("is_active")
   createdAt            DateTime  @default(now()) @map("created_at")
   updatedAt            DateTime  @updatedAt @map("updated_at")
@@ -253,18 +258,22 @@ model LeavePolicy {
 }
 
 model LeaveBalance {
-  id            String    @id @default(uuid())
-  employeeId    String    @map("employee_id") @db.VarChar(64)
-  year          Int
-  leaveType     LeaveType @map("leave_type")
-  allocatedDays Float     @default(0) @map("allocated_days")
-  usedDays      Float     @default(0) @map("used_days")
-  pendingDays   Float     @default(0) @map("pending_days")
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  id                 String    @id @default(uuid())
+  companyId          String    @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  employeeId         String    @map("employee_id") @db.VarChar(64)
+  year               Int
+  leaveType          LeaveType @map("leave_type")
+  allocatedDays      Float     @default(0) @map("allocated_days")
+  newlyAllocatedDays Float?    @map("newly_allocated_days")
+  carriedForwardDays Float     @default(0) @map("carried_forward_days")
+  usedDays           Float     @default(0) @map("used_days")
+  pendingDays        Float     @default(0) @map("pending_days")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
 
   @@unique([employeeId, year, leaveType])
   @@index([employeeId])
+  @@index([companyId, year])
   @@map("leave_balances")
 }
 
@@ -343,4 +352,185 @@ model PublicHoliday {
 
   @@map("public_holidays")
 }
+
+// ---------------------------------------------------------------------------
+// Leave Year & Year-End Leave Settlement Policy Models
+// ---------------------------------------------------------------------------
+
+enum FinancialYearType {
+  APRIL_MARCH
+  JANUARY_DECEMBER
+  CUSTOM
+}
+
+enum LeaveSettlementPolicyType {
+  RESET_LAPSE
+  CARRY_FORWARD
+  ENCASHMENT
+}
+
+enum EncashmentFormulaType {
+  FIXED_DAILY_RATE
+  SALARY_DIVISOR
+}
+
+enum YearEndRunStatus {
+  IN_PROGRESS
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum YearEndTransactionType {
+  LAPSED
+  CARRIED_FORWARD
+  ENCASHED
+  SKIPPED_INELIGIBLE
+  FAILED
+}
+
+enum EncashmentPaymentStatus {
+  PENDING
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+model LeaveYearConfig {
+  id                        String                    @id @default(uuid())
+  companyId                 String                    @unique @map("company_id") @db.VarChar(64)
+  companyName               String                    @default("Default Organization") @map("company_name") @db.VarChar(128)
+  financialYearType         FinancialYearType         @default(JANUARY_DECEMBER) @map("financial_year_type")
+  startMonth                Int                       @default(1) @map("start_month")
+  startDay                  Int                       @default(1) @map("start_day")
+  endMonth                  Int                       @default(12) @map("end_month")
+  endDay                    Int                       @default(31) @map("end_day")
+  customStartDate           DateTime?                 @map("custom_start_date") @db.Date
+  customEndDate             DateTime?                 @map("custom_end_date") @db.Date
+  activePeriodStart         DateTime                  @map("active_period_start") @db.Date
+  activePeriodEnd           DateTime                  @map("active_period_end") @db.Date
+  activeLeaveYear           Int                       @map("active_leave_year")
+  timezone                  String                    @default("Asia/Kolkata") @db.VarChar(64)
+  settlementPolicy          LeaveSettlementPolicyType @default(RESET_LAPSE) @map("settlement_policy")
+  encashmentFormulaType     EncashmentFormulaType?    @map("encashment_formula_type")
+  encashmentDailyRate       Float?                    @map("encashment_daily_rate")
+  encashmentMonthlySalary   Float?                    @map("encashment_monthly_salary")
+  encashmentSalaryDivisor   Float?                    @map("encashment_salary_divisor")
+  encashmentMultiplier      Float?                    @default(1) @map("encashment_multiplier")
+  encashmentCurrency        String                    @default("INR") @map("encashment_currency") @db.VarChar(12)
+  updatedByUserId           String?                   @map("updated_by_user_id") @db.VarChar(64)
+  updatedByName             String?                   @map("updated_by_name") @db.VarChar(128)
+  createdAt                 DateTime                  @default(now()) @map("created_at")
+  updatedAt                 DateTime                  @updatedAt @map("updated_at")
+
+  @@map("leave_year_configs")
+}
+
+model EmployeeEncashmentRate {
+  id                String   @id @default(uuid())
+  companyId         String   @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  employeeId        String   @map("employee_id") @db.VarChar(64)
+  monthlySalary     Float?   @map("monthly_salary")
+  dailyRateOverride Float?   @map("daily_rate_override")
+  currency          String   @default("INR") @db.VarChar(12)
+  updatedByUserId   String?  @map("updated_by_user_id") @db.VarChar(64)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@unique([companyId, employeeId])
+  @@index([companyId])
+  @@map("employee_encashment_rates")
+}
+
+model LeaveYearConfigAudit {
+  id              String   @id @default(uuid())
+  companyId       String   @map("company_id") @db.VarChar(64)
+  action          String   @db.VarChar(64)
+  previousValue   Json?    @map("previous_value")
+  newValue        Json     @map("new_value")
+  changedByUserId String?  @map("changed_by_user_id") @db.VarChar(64)
+  changedByName   String?  @map("changed_by_name") @db.VarChar(128)
+  reason          String?  @db.VarChar(255)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([companyId, createdAt])
+  @@map("leave_year_config_audits")
+}
+
+model LeaveYearEndRun {
+  id                      String                    @id @default(uuid())
+  companyId               String                    @map("company_id") @db.VarChar(64)
+  leaveYearKey            String                    @map("leave_year_key") @db.VarChar(64)
+  leaveYearLabel          String                    @map("leave_year_label") @db.VarChar(64)
+  periodStartDate         DateTime                  @map("period_start_date") @db.Date
+  periodEndDate           DateTime                  @map("period_end_date") @db.Date
+  nextLeaveYear           Int                       @map("next_leave_year")
+  policyApplied           LeaveSettlementPolicyType @map("policy_applied")
+  status                  YearEndRunStatus          @default(IN_PROGRESS)
+  triggeredBy             String                    @map("triggered_by") @db.VarChar(32)
+  triggeredByUserId       String?                   @map("triggered_by_user_id") @db.VarChar(64)
+  triggeredByName         String?                   @map("triggered_by_name") @db.VarChar(128)
+  totalEmployees          Int                       @default(0) @map("total_employees")
+  processedEntries        Int                       @default(0) @map("processed_entries")
+  skippedEntries          Int                       @default(0) @map("skipped_entries")
+  failedEntries           Int                       @default(0) @map("failed_entries")
+  totalLapsedDays         Float                     @default(0) @map("total_lapsed_days")
+  totalCarriedForwardDays Float                     @default(0) @map("total_carried_forward_days")
+  totalEncashedDays       Float                     @default(0) @map("total_encashed_days")
+  totalEncashmentAmount   Float                     @default(0) @map("total_encashment_amount")
+  errorSummary            String?                   @map("error_summary") @db.Text
+  startedAt               DateTime                  @default(now()) @map("started_at")
+  completedAt             DateTime?                 @map("completed_at")
+  createdAt               DateTime                  @default(now()) @map("created_at")
+  updatedAt               DateTime                  @updatedAt @map("updated_at")
+
+  transactions LeaveYearEndTransaction[]
+
+  @@unique([companyId, leaveYearKey])
+  @@index([companyId, status])
+  @@map("leave_year_end_runs")
+}
+
+model LeaveYearEndTransaction {
+  id                   String                    @id @default(uuid())
+  runId                String                    @map("run_id")
+  companyId            String                    @map("company_id") @db.VarChar(64)
+  leaveYearKey         String                    @map("leave_year_key") @db.VarChar(64)
+  leaveYear            Int                       @map("leave_year")
+  nextLeaveYear        Int                       @map("next_leave_year")
+  employeeId           String                    @map("employee_id") @db.VarChar(64)
+  employeeName         String?                   @map("employee_name") @db.VarChar(128)
+  leaveType            LeaveType                 @map("leave_type")
+  policyApplied        LeaveSettlementPolicyType @map("policy_applied")
+  transactionType      YearEndTransactionType    @map("transaction_type")
+  openingAllocatedDays Float                     @default(0) @map("opening_allocated_days")
+  usedDays             Float                     @default(0) @map("used_days")
+  pendingDays          Float                     @default(0) @map("pending_days")
+  remainingDays        Float                     @default(0) @map("remaining_days")
+  eligibleDays         Float                     @default(0) @map("eligible_days")
+  newlyAllocatedDays   Float                     @default(0) @map("newly_allocated_days")
+  carriedForwardDays   Float                     @default(0) @map("carried_forward_days")
+  lapsedDays           Float                     @default(0) @map("lapsed_days")
+  encashedDays         Float                     @default(0) @map("encashed_days")
+  dailyRateUsed        Float?                    @map("daily_rate_used")
+  encashmentAmount     Float                     @default(0) @map("encashment_amount")
+  currency             String?                   @db.VarChar(12)
+  paymentStatus        EncashmentPaymentStatus?  @map("payment_status")
+  paymentReference     String?                   @map("payment_reference") @db.VarChar(128)
+  paidAt               DateTime?                 @map("paid_at")
+  calculationDetails   Json?                     @map("calculation_details")
+  notes                String?                   @db.VarChar(500)
+  processedAt          DateTime                  @default(now()) @map("processed_at")
+  createdAt            DateTime                  @default(now()) @map("created_at")
+  updatedAt            DateTime                  @updatedAt @map("updated_at")
+
+  run LeaveYearEndRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, leaveYearKey, employeeId, leaveType])
+  @@index([companyId, leaveYearKey])
+  @@index([employeeId])
+  @@index([transactionType])
+  @@map("leave_year_end_transactions")
+}
+
 

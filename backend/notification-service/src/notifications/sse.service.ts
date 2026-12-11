@@ -58,8 +58,8 @@ export class SseService {
           !isSubscriberHr &&
           (rolesArray.some((r) => r.includes('MANAGER')) || cleanId === 'manager');
 
-        // Entry/leave telemetry streams to Admin, HR, and Manager subscribers for live monitor updates
-        if (isEntryLeave && (isSubscriberAdmin || isSubscriberHr || isSubscriberManager)) {
+        // Entry/leave telemetry streams only to Admin and HR subscribers for live monitor updates
+        if (isEntryLeave && (isSubscriberAdmin || isSubscriberHr)) {
           return true;
         }
 
@@ -85,11 +85,11 @@ export class SseService {
 
         if (isApprovalRequestType) {
           const eventTarget = String(meta.recipientEmail || event.recipientId || '').toLowerCase();
-          if (cleanEmail && eventTarget === cleanEmail) return true;
-          if (cleanId && eventTarget === cleanId) return true;
-          if (isSubscriberManager && cleanEmail && String(meta.targetManagerEmail || '').toLowerCase() === cleanEmail) {
+          if (isSubscriberAdmin && (event.recipientId === 'ADMIN' || event.recipientType === 'ADMIN' || eventTarget.includes('admin@'))) {
             return true;
           }
+          if (cleanEmail && eventTarget === cleanEmail) return true;
+          if (cleanId && eventTarget === cleanId) return true;
           if (isSubscriberHr && (event.recipientId === 'HR' || eventTarget === 'hr')) {
             return true;
           }

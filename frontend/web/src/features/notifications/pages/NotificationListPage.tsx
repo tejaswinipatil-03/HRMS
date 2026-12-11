@@ -75,7 +75,9 @@ export default function NotificationListPage() {
   // Synchronize incoming real-time notifications from global context
   useEffect(() => {
     if (latestNotification && isNotificationVisibleToUser(latestNotification, user)) {
-      setAllNotifications((prev) => [latestNotification, ...prev]);
+      setAllNotifications((prev) =>
+        prev.some((n) => n.id === latestNotification.id) ? prev : [latestNotification, ...prev],
+      );
       setFeedback(`New notification: ${latestNotification.title}`);
     }
   }, [latestNotification, user]);

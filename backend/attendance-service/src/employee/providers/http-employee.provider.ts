@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EmployeeContactInfo, EmployeeProvider, HierarchyApproversInfo } from '../interfaces/employee-provider.interface';
+import {
+  EmployeeContactInfo,
+  EmployeeProvider,
+  EmployeeSettlementSummary,
+  HierarchyApproversInfo,
+} from '../interfaces/employee-provider.interface';
 import { MockEmployeeProvider } from './mock-employee.provider';
 
 @Injectable()
@@ -199,6 +204,61 @@ export class HttpEmployeeProvider implements EmployeeProvider {
         `Error updating employee ${employeeId} status to ${status}: ${(error as Error).message}`,
       );
       return false;
+    }
+  }
+
+  async listEmployeesForSettlement(): Promise<EmployeeSettlementSummary[]> {
+    const isMock = this.configService.get<string>('EMPLOYEE_USE_MOCK', 'false') === 'true';
+    if (isMock) {
+      return [];
+    }
+    try {
+      const response = await fetch(`${this.employeeServiceUrl}/employees?all=true`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gateway-secret': this.configService.get<string>('GATEWAY_SHARED_SECRET', 'dev-gateway-secret'),
+        },
+      });
+      if (!response.ok) {
+        this.logger.warn(`Failed to list employees for settlement: HTTP ${response.status}`);
+        return [];
+      }
+      const body = (await response.json()) as any;
+      const raw = body?.data ?? body;
+      const items: any[] = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.items)
+        ? raw.items
+        : Array.isArray(raw?.employees)
+        ? raw.employees
+        : [];
+      return items
+        .filter((e) => e && (e.employeeCode || e.id))
+        .map((e) => ({
+          employeeCode: String(e.employeeCode || e.id),
+          id: e.id ? String(e.id) : undefined,
+          fullName:
+            e.firstName || e.lastName
+              ? `${e.firstName || ''} ${e.lastName || ''}`.trim()
+              : e.fullName
+              ? String(e.fullName)
+              : undefined,
+          email: e.email ? String(e.email) : undefined,
+          employmentStatus: e.employmentStatus
+            ? String(e.employmentStatus)
+            : e.status
+            ? String(e.status)
+            : undefined,
+          dateOfJoining: e.dateOfJoining ? String(e.dateOfJoining) : null,
+          deactivatedAt: e.deactivatedAt ? String(e.deactivatedAt) : null,
+          officeIds: Array.isArray(e.officeIds) ? e.officeIds.map(String) : undefined,
+        }));
+    } catch (error) {
+      this.logger.warn(
+        `Error fetching employees for settlement from ${this.employeeServiceUrl}: ${(error as Error).message}`,
+      );
+      return [];
     }
   }
 }

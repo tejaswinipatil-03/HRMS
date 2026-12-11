@@ -1,0 +1,6 @@
+-- AlterTable
+ALTER TABLE `leave_year_configs`
+    ADD COLUMN `start_month` INTEGER NOT NULL DEFAULT 1,
+    ADD COLUMN `start_day` INTEGER NOT NULL DEFAULT 1,
+    ADD COLUMN `end_month` INTEGER NOT NULL DEFAULT 12,
+    ADD COLUMN `end_day` INTEGER NOT NULL DEFAULT 31;

@@ -1,0 +1,61 @@
+# EAS Build archive ignore rules (placed at Git repository root for monorepo builds)
+# Note: When .easignore is present, EAS uses this instead of .gitignore.
+
+# Exclude non-mobile parts of the monorepo
+backend/
+frontend/web/
+frontend/mobile/momo-mobile/
+docs/
+*.ps1
+*.sql
+*.md
+
+# Dependencies & Python virtualenvs
+node_modules/
+**/node_modules/
+venv/
+**/venv/
+.pnp
+.pnp.js
+
+# Expo & Native generated folders (EAS generates native projects from app.json)
+.expo/
+**/.expo/
+/android
+/ios
+frontend/mobile/android/
+frontend/mobile/ios/
+dist/
+**/dist/
+build/
+**/build/
+web-build/
+**/web-build/
+.next/
+out/
+coverage/
+
+# Version control, IDE, logs & local secrets
+.git/
+.vscode/
+.idea/
+.claude/
+**/.claude/
+.DS_Store
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.tsbuildinfo
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+.env
+.env.*
+.env.local
+.env*.local
+!.env.example

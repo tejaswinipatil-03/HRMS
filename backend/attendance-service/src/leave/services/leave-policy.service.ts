@@ -24,6 +24,11 @@ const DEFAULT_POLICIES: Array<{
   excludeWeekends: boolean;
   excludeHolidays: boolean;
   compOffExpiryDays: number | null;
+  allowYearEndReset: boolean;
+  allowCarryForward: boolean;
+  allowEncashment: boolean;
+  maxCarryForwardDays: number | null;
+  maxEncashmentDays: number | null;
 }> = [
   {
     leaveType: LeaveType.CASUAL,
@@ -36,6 +41,11 @@ const DEFAULT_POLICIES: Array<{
     excludeWeekends: true,
     excludeHolidays: true,
     compOffExpiryDays: null,
+    allowYearEndReset: true,
+    allowCarryForward: true,
+    allowEncashment: true,
+    maxCarryForwardDays: null,
+    maxEncashmentDays: null,
   },
   {
     leaveType: LeaveType.SICK,
@@ -48,6 +58,11 @@ const DEFAULT_POLICIES: Array<{
     excludeWeekends: true,
     excludeHolidays: true,
     compOffExpiryDays: null,
+    allowYearEndReset: true,
+    allowCarryForward: false,
+    allowEncashment: false,
+    maxCarryForwardDays: null,
+    maxEncashmentDays: null,
   },
   {
     leaveType: LeaveType.EARNED,
@@ -60,6 +75,11 @@ const DEFAULT_POLICIES: Array<{
     excludeWeekends: true,
     excludeHolidays: true,
     compOffExpiryDays: null,
+    allowYearEndReset: true,
+    allowCarryForward: true,
+    allowEncashment: true,
+    maxCarryForwardDays: null,
+    maxEncashmentDays: null,
   },
   {
     leaveType: LeaveType.COMP_OFF,
@@ -72,6 +92,11 @@ const DEFAULT_POLICIES: Array<{
     excludeWeekends: true,
     excludeHolidays: true,
     compOffExpiryDays: null,
+    allowYearEndReset: false,
+    allowCarryForward: false,
+    allowEncashment: false,
+    maxCarryForwardDays: null,
+    maxEncashmentDays: null,
   },
   {
     leaveType: LeaveType.UNPAID,
@@ -84,6 +109,11 @@ const DEFAULT_POLICIES: Array<{
     excludeWeekends: true,
     excludeHolidays: true,
     compOffExpiryDays: null,
+    allowYearEndReset: false,
+    allowCarryForward: false,
+    allowEncashment: false,
+    maxCarryForwardDays: null,
+    maxEncashmentDays: null,
   },
 ];
 
@@ -148,6 +178,11 @@ export class LeavePolicyService implements OnModuleInit {
         ...(dto.excludeWeekends !== undefined ? { excludeWeekends: dto.excludeWeekends } : {}),
         ...(dto.excludeHolidays !== undefined ? { excludeHolidays: dto.excludeHolidays } : {}),
         ...(dto.compOffExpiryDays !== undefined ? { compOffExpiryDays: dto.compOffExpiryDays } : {}),
+        ...(dto.allowYearEndReset !== undefined ? { allowYearEndReset: dto.allowYearEndReset } : {}),
+        ...(dto.allowCarryForward !== undefined ? { allowCarryForward: dto.allowCarryForward } : {}),
+        ...(dto.allowEncashment !== undefined ? { allowEncashment: dto.allowEncashment } : {}),
+        ...(dto.maxCarryForwardDays !== undefined ? { maxCarryForwardDays: dto.maxCarryForwardDays } : {}),
+        ...(dto.maxEncashmentDays !== undefined ? { maxEncashmentDays: dto.maxEncashmentDays } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
     });

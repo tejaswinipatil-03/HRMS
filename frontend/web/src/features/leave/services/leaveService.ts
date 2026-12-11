@@ -3,12 +3,21 @@ import type {
   ApprovalStatus,
   CompOffGrantRequestItem,
   CompOffSummary,
+  EmployeeEncashmentRateItem,
+  EncashmentPaymentStatus,
   LeaveBalanceItem,
   LeavePolicy,
   LeaveRequestItem,
   LeaveType,
+  LeaveYearConfigAuditItem,
+  LeaveYearConfigItem,
+  LeaveYearEndRunItem,
+  LeaveYearEndTransactionItem,
   PublicHolidayItem,
   ReviewDecisionPayload,
+  SettlementPreviewResponse,
+  UpsertLeaveYearConfigPayload,
+  YearEndTransactionType,
 } from '../types/leave';
 
 function unwrap<T>(resData: any): T {
@@ -112,4 +121,93 @@ export async function reviewCompOffRequest(
   const res = await api.post(`/comp-offs/${encodeURIComponent(id)}/review`, payload);
   return unwrap<CompOffGrantRequestItem>(res.data);
 }
+
+// ---------------------------------------------------------------------------
+// Leave Year & Settlement Policy (ADMIN ONLY)
+// ---------------------------------------------------------------------------
+
+export async function fetchLeaveYearConfig(companyId = 'DEFAULT'): Promise<LeaveYearConfigItem> {
+  const res = await api.get('/leaves/settlement/config', { params: { companyId } });
+  return unwrap<LeaveYearConfigItem>(res.data);
+}
+
+export async function saveLeaveYearConfig(
+  payload: UpsertLeaveYearConfigPayload,
+): Promise<LeaveYearConfigItem> {
+  const res = await api.put('/leaves/settlement/config', payload);
+  return unwrap<LeaveYearConfigItem>(res.data);
+}
+
+export async function fetchEmployeeEncashmentRates(
+  companyId = 'DEFAULT',
+): Promise<EmployeeEncashmentRateItem[]> {
+  const res = await api.get('/leaves/settlement/encashment-rates', { params: { companyId } });
+  return unwrap<EmployeeEncashmentRateItem[]>(res.data) ?? [];
+}
+
+export async function saveEmployeeEncashmentRate(payload: {
+  companyId?: string;
+  employeeId: string;
+  monthlySalary?: number | null;
+  dailyRateOverride?: number | null;
+  currency?: string;
+}): Promise<EmployeeEncashmentRateItem> {
+  const res = await api.put('/leaves/settlement/encashment-rates', payload);
+  return unwrap<EmployeeEncashmentRateItem>(res.data);
+}
+
+export async function previewYearEndSettlement(
+  companyId = 'DEFAULT',
+): Promise<SettlementPreviewResponse> {
+  const res = await api.get('/leaves/settlement/preview', { params: { companyId } });
+  return unwrap<SettlementPreviewResponse>(res.data);
+}
+
+export async function executeYearEndSettlement(payload: {
+  companyId?: string;
+  leaveYearKey?: string;
+  allowEarlyClose?: boolean;
+  triggeredByName?: string;
+}): Promise<LeaveYearEndRunItem> {
+  const res = await api.post('/leaves/settlement/run', payload);
+  return unwrap<LeaveYearEndRunItem>(res.data);
+}
+
+export async function fetchYearEndRuns(companyId = 'DEFAULT'): Promise<LeaveYearEndRunItem[]> {
+  const res = await api.get('/leaves/settlement/runs', { params: { companyId } });
+  return unwrap<LeaveYearEndRunItem[]>(res.data) ?? [];
+}
+
+export async function fetchYearEndTransactions(params: {
+  companyId?: string;
+  leaveYearKey?: string;
+  employeeId?: string;
+  transactionType?: YearEndTransactionType;
+}): Promise<LeaveYearEndTransactionItem[]> {
+  const res = await api.get('/leaves/settlement/transactions', { params });
+  return unwrap<LeaveYearEndTransactionItem[]>(res.data) ?? [];
+}
+
+export async function updateEncashmentPaymentStatus(
+  transactionId: string,
+  payload: {
+    paymentStatus: EncashmentPaymentStatus;
+    paymentReference?: string;
+    notes?: string;
+  },
+): Promise<LeaveYearEndTransactionItem> {
+  const res = await api.patch(
+    `/leaves/settlement/transactions/${encodeURIComponent(transactionId)}/payment`,
+    payload,
+  );
+  return unwrap<LeaveYearEndTransactionItem>(res.data);
+}
+
+export async function fetchLeaveConfigAuditLogs(
+  companyId = 'DEFAULT',
+): Promise<LeaveYearConfigAuditItem[]> {
+  const res = await api.get('/leaves/settlement/audit-logs', { params: { companyId } });
+  return unwrap<LeaveYearConfigAuditItem[]>(res.data) ?? [];
+}
+
 

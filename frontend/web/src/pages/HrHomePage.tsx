@@ -198,6 +198,9 @@ export default function HrHomePage() {
         if (isManagerUser && (approverScope === 'HR_AND_ADMIN' || reqRole === 'MANAGER')) {
           return false;
         }
+        if (!isManagerUser && approverScope === 'MANAGER_AND_ADMIN') {
+          return false;
+        }
         if (isScopedViewer && !scopedEmpIds.has(item.employeeId)) {
           return false;
         }

@@ -8,10 +8,11 @@ import {
   StyleSheet,
   TextInput as RNTextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { ActivityIndicator, Card, Text } from 'react-native-paper';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
@@ -52,6 +53,24 @@ function formatDateOffset(offsetDays: number): string {
 export default function LeaveManagementScreen() {
   const navigation = useNavigation();
   const { user, employeeProfile } = useAuth();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
+  const isVeryNarrow = windowWidth < 360;
+  const isWide = windowWidth >= 600;
+  const useScrollableTabs = isVeryNarrow || fontScale > 1.15;
+  const horizontalPadding = isVeryNarrow ? 12 : isWide ? 24 : 16;
+  const maxContentWidth = 720;
+  const horizontalInsetSpace = insets.left + insets.right;
+  const effectiveContentWidth =
+    Math.min(windowWidth - horizontalInsetSpace, maxContentWidth) - horizontalPadding * 2;
+  const balanceColumns =
+    windowWidth < 340 || (isVeryNarrow && fontScale >= 1.25) ? 1 : windowWidth >= 640 ? 3 : 2;
+  const gridGap = 10;
+  const balanceCardWidth = Math.max(
+    140,
+    Math.floor((effectiveContentWidth - gridGap * (balanceColumns - 1)) / balanceColumns),
+  );
 
   const [activeTab, setActiveTab] = useState<'overview' | 'apply' | 'compoff'>('overview');
   const [loading, setLoading] = useState(true);
@@ -120,10 +139,13 @@ export default function LeaveManagementScreen() {
       }
       const staff = hrRes.status === 'fulfilled' ? hrRes.value || [] : [];
       const h = hierRes.status === 'fulfilled' ? hierRes.value : null;
+      const roleUpper = String(h?.role || user?.appRole || 'EMPLOYEE').toUpperCase();
       const autoTarget =
-        h?.role === 'HR_ADMIN' || h?.role === 'SUPER_ADMIN'
+        roleUpper.includes('HR') || roleUpper.includes('ADMIN')
           ? 'admin@company.com'
-          : h?.manager?.email || h?.locationHrs?.[0]?.email || staff[0]?.email || '';
+          : roleUpper.includes('MANAGER')
+          ? h?.locationHrs?.[0]?.email || staff[0]?.email || 'admin@company.com'
+          : h?.manager?.email || 'admin@company.com';
       if (autoTarget) {
         setTargetHrEmail(autoTarget);
       }
@@ -239,7 +261,7 @@ export default function LeaveManagementScreen() {
       setCompOffReason('');
       setLinkedSessionId(undefined);
       setWorkedHours(undefined);
-      Alert.alert('Submitted', 'Your Comp-Off grant request has been sent to HR.');
+      Alert.alert('Submitted', 'Your Comp-Off grant request has been submitted for approval.');
       setActiveTab('overview');
       await loadAll();
     } catch (err) {
@@ -302,40 +324,91 @@ export default function LeaveManagementScreen() {
       return `Routes automatically to: ${hrNames ? `${hrNames} (Location HR)` : 'Location HR'} & Administrators`;
     }
     const mgrLabel = approvers?.manager ? `Manager ${approvers.manager.name}` : 'Assigned Manager';
-    const hrNames = (approvers?.locationHrs || []).map((h) => h.name).join(', ');
-    return `Routes automatically to: ${mgrLabel} & ${hrNames ? `${hrNames} (Location HR)` : 'Location HR'}`;
+    return `Routes automatically to: ${mgrLabel} & Administrators`;
   })();
 
+  const tabItems = [
+    { id: 'overview' as const, label: 'Balances & History' },
+    { id: 'apply' as const, label: 'Apply Leave' },
+    { id: 'compoff' as const, label: 'Request Comp-Off' },
+  ];
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <ScreenHeader title="Leave & Comp-Off" onBack={() => navigation.goBack()} />
 
       {/* Segmented Navigation Bar */}
-      <View style={styles.tabBar}>
-        {[
-          { id: 'overview' as const, label: 'Balances & History' },
-          { id: 'apply' as const, label: 'Apply Leave' },
-          { id: 'compoff' as const, label: 'Request Comp-Off' },
-        ].map((t) => {
-          const active = activeTab === t.id;
-          return (
-            <TouchableOpacity
-              key={t.id}
-              onPress={() => setActiveTab(t.id)}
-              style={[styles.tabPill, active && styles.tabPillActive]}
-            >
-              <Text style={[styles.tabText, active && styles.tabTextActive]}>{t.label}</Text>
-            </TouchableOpacity>
-          );
-        })}
+      <View style={styles.tabBarOuter}>
+        {useScrollableTabs ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.tabBarScrollContent,
+              { paddingHorizontal: horizontalPadding },
+            ]}
+          >
+            {tabItems.map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <TouchableOpacity
+                  key={t.id}
+                  onPress={() => setActiveTab(t.id)}
+                  style={[styles.tabPill, styles.tabPillScroll, active && styles.tabPillActive]}
+                >
+                  <Text
+                    style={[styles.tabText, active && styles.tabTextActive]}
+                    numberOfLines={1}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        ) : (
+          <View
+            style={[
+              styles.tabBar,
+              { maxWidth: maxContentWidth, paddingHorizontal: horizontalPadding },
+            ]}
+          >
+            {tabItems.map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <TouchableOpacity
+                  key={t.id}
+                  onPress={() => setActiveTab(t.id)}
+                  style={[styles.tabPill, active && styles.tabPillActive]}
+                >
+                  <Text
+                    style={[styles.tabText, active && styles.tabTextActive]}
+                    numberOfLines={2}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
       </View>
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + 56 : 0}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingBottom: Math.max(insets.bottom, 20) + 16,
+            },
+          ]}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -346,16 +419,22 @@ export default function LeaveManagementScreen() {
             />
           }
         >
+          <View style={{ width: '100%', maxWidth: maxContentWidth, alignSelf: 'center' }}>
           {loading ? (
             <ActivityIndicator size="large" color={palette.primary} style={{ marginTop: 40 }} />
           ) : activeTab === 'overview' ? (
             <>
               {/* Comp-Off Wallet Highlight */}
               <Card style={styles.walletCard} mode="contained">
-                <Card.Content style={styles.walletContent}>
-                  <View style={{ flex: 1 }}>
+                <Card.Content
+                  style={[
+                    styles.walletContent,
+                    (isVeryNarrow || fontScale >= 1.25) && styles.walletContentStacked,
+                  ]}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.walletLabel}>COMP-OFF WALLET</Text>
-                    <Text style={styles.walletNumber}>
+                    <Text style={[styles.walletNumber, isVeryNarrow && { fontSize: 20 }]}>
                       {compOffSummary?.availableDays ?? 0} Day(s) Available
                     </Text>
                     <Text style={styles.walletSub}>
@@ -363,7 +442,10 @@ export default function LeaveManagementScreen() {
                     </Text>
                   </View>
                   <TouchableOpacity
-                    style={styles.walletBtn}
+                    style={[
+                      styles.walletBtn,
+                      (isVeryNarrow || fontScale >= 1.25) && styles.walletBtnStacked,
+                    ]}
                     onPress={() => setActiveTab('compoff')}
                   >
                     <MaterialCommunityIcons name="plus-circle-outline" size={18} color="#FFFFFF" />
@@ -378,7 +460,10 @@ export default function LeaveManagementScreen() {
                 {balances
                   .filter((b) => b.leaveType !== 'COMP_OFF')
                   .map((b) => (
-                    <View key={b.leaveType} style={styles.balanceCard}>
+                    <View
+                      key={b.leaveType}
+                      style={[styles.balanceCard, { width: balanceCardWidth }]}
+                    >
                       <Text style={styles.balanceType}>{b.displayName}</Text>
                       <Text style={styles.balanceVal}>
                         {b.availableDays === null ? '∞' : `${b.availableDays}d`}
@@ -513,56 +598,60 @@ export default function LeaveManagementScreen() {
                   })}
                 </View>
 
-                <Text style={styles.fieldLabel}>Start Date (Past or Future Dates Allowed)</Text>
-                <View style={styles.chipRow}>
-                  <TouchableOpacity
-                    style={styles.presetChip}
-                    onPress={() => {
-                      const y = formatDateOffset(-1);
-                      setStartDate(y);
-                      if (dayType !== 'FULL_DAY' || endDate < y) setEndDate(y);
-                    }}
-                  >
-                    <Text style={styles.presetText}>Yesterday</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.presetChip}
-                    onPress={() => {
-                      const t = formatDateOffset(0);
-                      setStartDate(t);
-                      if (dayType !== 'FULL_DAY' || endDate < t) setEndDate(t);
-                    }}
-                  >
-                    <Text style={styles.presetText}>Today</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.presetChip}
-                    onPress={() => {
-                      const t = formatDateOffset(1);
-                      setStartDate(t);
-                      if (dayType !== 'FULL_DAY' || endDate < t) setEndDate(t);
-                    }}
-                  >
-                    <Text style={styles.presetText}>Tomorrow</Text>
-                  </TouchableOpacity>
-                </View>
-                <DatePickerField
-                  value={startDate}
-                  onChange={(txt) => {
-                    setStartDate(txt);
-                    if (dayType !== 'FULL_DAY' || endDate < txt) setEndDate(txt);
-                  }}
-                />
-
-                {dayType === 'FULL_DAY' && (
-                  <>
-                    <Text style={styles.fieldLabel}>End Date</Text>
+                <View style={isWide && dayType === 'FULL_DAY' ? styles.datePairRow : undefined}>
+                  <View style={isWide && dayType === 'FULL_DAY' ? styles.datePairCol : undefined}>
+                    <Text style={styles.fieldLabel}>Start Date (Past or Future Dates Allowed)</Text>
+                    <View style={styles.chipRow}>
+                      <TouchableOpacity
+                        style={styles.presetChip}
+                        onPress={() => {
+                          const y = formatDateOffset(-1);
+                          setStartDate(y);
+                          if (dayType !== 'FULL_DAY' || endDate < y) setEndDate(y);
+                        }}
+                      >
+                        <Text style={styles.presetText}>Yesterday</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.presetChip}
+                        onPress={() => {
+                          const t = formatDateOffset(0);
+                          setStartDate(t);
+                          if (dayType !== 'FULL_DAY' || endDate < t) setEndDate(t);
+                        }}
+                      >
+                        <Text style={styles.presetText}>Today</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.presetChip}
+                        onPress={() => {
+                          const t = formatDateOffset(1);
+                          setStartDate(t);
+                          if (dayType !== 'FULL_DAY' || endDate < t) setEndDate(t);
+                        }}
+                      >
+                        <Text style={styles.presetText}>Tomorrow</Text>
+                      </TouchableOpacity>
+                    </View>
                     <DatePickerField
-                      value={endDate}
-                      onChange={setEndDate}
+                      value={startDate}
+                      onChange={(txt) => {
+                        setStartDate(txt);
+                        if (dayType !== 'FULL_DAY' || endDate < txt) setEndDate(txt);
+                      }}
                     />
-                  </>
-                )}
+                  </View>
+
+                  {dayType === 'FULL_DAY' && (
+                    <View style={isWide ? styles.datePairCol : undefined}>
+                      <Text style={styles.fieldLabel}>End Date</Text>
+                      <DatePickerField
+                        value={endDate}
+                        onChange={setEndDate}
+                      />
+                    </View>
+                  )}
+                </View>
 
                 {preview && (
                   <View style={styles.previewBox}>
@@ -587,6 +676,7 @@ export default function LeaveManagementScreen() {
                   value={leaveReason}
                   onChangeText={setLeaveReason}
                   placeholder="Explain the reason for your leave..."
+                  placeholderTextColor={palette.subtle}
                 />
 
                 <TouchableOpacity
@@ -623,7 +713,7 @@ export default function LeaveManagementScreen() {
                           setCompOffReason(`Worked ${ed.workedHours}h on ${ed.dayLabel} (${ed.workedDate})`);
                         }}
                       >
-                        <View style={{ flex: 1 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.eligibleDate}>
                             {ed.workedDate} • {ed.dayLabel}
                           </Text>
@@ -631,7 +721,9 @@ export default function LeaveManagementScreen() {
                             {ed.workedHours}h logged • Suggested +{ed.suggestedDays}d
                           </Text>
                         </View>
-                        <Text style={styles.eligibleAction}>Select</Text>
+                        <View style={styles.eligibleActionPill}>
+                          <Text style={styles.eligibleAction}>Select</Text>
+                        </View>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -700,6 +792,7 @@ export default function LeaveManagementScreen() {
                   value={compOffReason}
                   onChangeText={setCompOffReason}
                   placeholder="Describe the project / shift you worked..."
+                  placeholderTextColor={palette.subtle}
                 />
 
                 <TouchableOpacity
@@ -714,6 +807,7 @@ export default function LeaveManagementScreen() {
               </Card.Content>
             </Card>
           )}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -722,44 +816,65 @@ export default function LeaveManagementScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: palette.background },
-  tabBar: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    gap: 8,
+  tabBarOuter: {
     backgroundColor: palette.surface,
     borderBottomWidth: 1,
     borderBottomColor: palette.border,
   },
+  tabBar: {
+    width: '100%',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    paddingVertical: 10,
+    gap: 8,
+  },
+  tabBarScrollContent: {
+    flexDirection: 'row',
+    paddingVertical: 10,
+    gap: 8,
+  },
   tabPill: {
     flex: 1,
+    minHeight: 42,
+    paddingHorizontal: 8,
     paddingVertical: 8,
     borderRadius: 10,
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: palette.background,
   },
+  tabPillScroll: {
+    flex: 0,
+    flexShrink: 0,
+    paddingHorizontal: 14,
+  },
   tabPillActive: { backgroundColor: palette.primary },
-  tabText: { fontSize: 12, fontWeight: '700', color: palette.muted },
+  tabText: { fontSize: 12, fontWeight: '700', color: palette.muted, textAlign: 'center' },
   tabTextActive: { color: '#FFFFFF' },
-  scrollContent: { padding: 16, paddingBottom: 40 },
+  scrollContent: { paddingTop: 16 },
   walletCard: {
     backgroundColor: '#1E3A8A',
     borderRadius: 14,
     marginBottom: 16,
   },
   walletContent: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  walletContentStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   walletLabel: { fontSize: 11, fontWeight: '700', color: '#93C5FD', letterSpacing: 0.7 },
   walletNumber: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', marginVertical: 2 },
   walletSub: { fontSize: 12, color: '#DBEAFE' },
   walletBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    minHeight: 40,
     gap: 6,
     backgroundColor: '#2563EB',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
   },
+  walletBtnStacked: { alignSelf: 'flex-start', marginTop: 4 },
   walletBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   sectionTitle: { fontSize: 15, fontWeight: '800', color: palette.ink, marginBottom: 10 },
   balanceGrid: {
@@ -769,7 +884,6 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   balanceCard: {
-    width: '48%',
     backgroundColor: palette.surface,
     borderRadius: 12,
     padding: 12,
@@ -781,9 +895,23 @@ const styles = StyleSheet.create({
   balanceSub: { fontSize: 11, color: palette.muted },
   emptyText: { color: palette.muted, fontSize: 13, marginBottom: 12 },
   itemCard: { backgroundColor: palette.surface, borderRadius: 12, marginBottom: 10 },
-  itemHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-  itemTitle: { fontSize: 14, fontWeight: '700', color: palette.ink, flex: 1 },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  itemHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginBottom: 4,
+  },
+  itemTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: palette.ink,
+    flexShrink: 1,
+    flexGrow: 1,
+    minWidth: 160,
+  },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, flexShrink: 0 },
   statusText: { fontSize: 11, fontWeight: '800' },
   itemMeta: { fontSize: 12, color: palette.primary, fontWeight: '600', marginBottom: 4 },
   itemReason: { fontSize: 13, color: palette.body },
@@ -791,8 +919,10 @@ const styles = StyleSheet.create({
   cancelBtn: {
     marginTop: 8,
     alignSelf: 'flex-start',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 8,
     backgroundColor: '#FEE2E2',
   },
@@ -801,8 +931,13 @@ const styles = StyleSheet.create({
   formTitle: { fontSize: 18, fontWeight: '800', color: palette.ink, marginBottom: 4 },
   formDesc: { fontSize: 13, color: palette.muted, marginBottom: 12 },
   fieldLabel: { fontSize: 12, fontWeight: '700', color: palette.ink, marginTop: 12, marginBottom: 6 },
+  datePairRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  datePairCol: { flex: 1, minWidth: 0 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   choiceChip: {
+    minHeight: 38,
+    maxWidth: '100%',
+    justifyContent: 'center',
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 10,
@@ -811,11 +946,13 @@ const styles = StyleSheet.create({
     backgroundColor: palette.background,
   },
   choiceChipActive: { backgroundColor: palette.primaryLight, borderColor: palette.primary },
-  choiceChipText: { fontSize: 12, fontWeight: '600', color: palette.body },
+  choiceChipText: { fontSize: 12, fontWeight: '600', color: palette.body, flexShrink: 1 },
   choiceChipTextActive: { color: palette.primaryDark, fontWeight: '700' },
   presetChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 8,
     backgroundColor: '#EFF6FF',
     marginBottom: 6,
@@ -866,15 +1003,26 @@ const styles = StyleSheet.create({
   eligibleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 6,
+    gap: 10,
+    minHeight: 48,
+    paddingVertical: 8,
     borderTopWidth: 1,
     borderTopColor: '#DCFCE7',
   },
   eligibleDate: { fontSize: 13, fontWeight: '700', color: '#14532D' },
   eligibleHours: { fontSize: 11, color: '#166534' },
+  eligibleActionPill: {
+    flexShrink: 0,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: palette.primaryLight,
+  },
   eligibleAction: { fontSize: 12, fontWeight: '800', color: palette.primary },
   submitBtn: {
     marginTop: 18,
+    minHeight: 48,
+    justifyContent: 'center',
     backgroundColor: palette.primary,
     paddingVertical: 13,
     borderRadius: 12,

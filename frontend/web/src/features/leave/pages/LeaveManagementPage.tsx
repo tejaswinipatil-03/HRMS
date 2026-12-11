@@ -57,13 +57,14 @@ import type {
   LeaveRequestItem,
   PublicHolidayItem,
 } from '../types/leave';
+import { LeaveYearSettlementSection } from '../components/LeaveYearSettlementSection';
 
 export default function LeaveManagementPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const { user } = useAuth();
   const isAdmin = user?.appRole === 'ADMIN';
-  const [tab, setTab] = useState<'calendar' | 'balances' | 'policies'>('calendar');
+  const [tab, setTab] = useState<'calendar' | 'balances' | 'policies' | 'settlement'>('calendar');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isHrScoped, setIsHrScoped] = useState(false);
@@ -79,6 +80,7 @@ export default function LeaveManagementPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedEmpCode, setSelectedEmpCode] = useState('');
   const [balances, setBalances] = useState<LeaveBalanceItem[]>([]);
+  const [balanceYear, setBalanceYear] = useState<number | null>(null);
   const [compOffSummary, setCompOffSummary] = useState<CompOffSummary | null>(null);
   const [loadingBal, setLoadingBal] = useState(false);
   const [adjusting, setAdjusting] = useState<LeaveBalanceItem | null>(null);
@@ -169,6 +171,7 @@ export default function LeaveManagementPage() {
     try {
       const res = await fetchLeaveBalances(empCode);
       setBalances(res.balances || []);
+      setBalanceYear(res.year ?? res.balances?.[0]?.year ?? null);
       setCompOffSummary(res.compOffSummary || null);
     } catch {
       setError('Could not load employee leave balances.');
@@ -182,6 +185,8 @@ export default function LeaveManagementPage() {
       void loadEmployeeBalances(selectedEmpCode);
     }
   }, [tab, selectedEmpCode, loadEmployeeBalances]);
+
+  const effectiveTab = !isAdmin && tab === 'settlement' ? 'calendar' : tab;
 
   const handleSavePolicy = async () => {
     if (!editingPolicy) return;
@@ -244,7 +249,7 @@ export default function LeaveManagementPage() {
       subtitle="Team leave calendar, employee leave & Comp-Off balances, leave policies, and public holidays"
     >
       <Tabs
-        value={tab}
+        value={effectiveTab}
         onChange={(_, val) => setTab(val)}
         variant="scrollable"
         scrollButtons="auto"
@@ -254,6 +259,13 @@ export default function LeaveManagementPage() {
         <Tab value="calendar" label="Team Leave Calendar" sx={{ textTransform: 'none', fontWeight: 700 }} />
         <Tab value="balances" label="Employee Balances & Wallet" sx={{ textTransform: 'none', fontWeight: 700 }} />
         <Tab value="policies" label="Leave Policies & Holidays" sx={{ textTransform: 'none', fontWeight: 700 }} />
+        {isAdmin && (
+          <Tab
+            value="settlement"
+            label="Leave Year & Settlement Policy"
+            sx={{ textTransform: 'none', fontWeight: 700 }}
+          />
+        )}
       </Tabs>
 
       {isHrScoped && jurisdictionLabel && (
@@ -273,7 +285,7 @@ export default function LeaveManagementPage() {
       )}
 
       {/* TAB 1: TEAM LEAVE CALENDAR */}
-      {tab === 'calendar' && (
+      {effectiveTab === 'calendar' && (
         <Card variant="outlined" sx={{ borderRadius: 3 }}>
           <CardContent sx={{ p: 3 }}>
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, mb: 2.5 }}>
@@ -415,23 +427,34 @@ export default function LeaveManagementPage() {
       )}
 
       {/* TAB 2: EMPLOYEE BALANCES & COMP-OFF WALLET */}
-      {tab === 'balances' && (
+      {effectiveTab === 'balances' && (
         <Box>
           <Card variant="outlined" sx={{ p: 2.5, mb: 3, borderRadius: 2.5 }}>
-            <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 340 } }}>
-              <InputLabel>Select Employee</InputLabel>
-              <Select
-                label="Select Employee"
-                value={selectedEmpCode}
-                onChange={(e) => setSelectedEmpCode(e.target.value)}
-              >
-                {employees.map((e) => (
-                  <MenuItem key={e.id} value={e.employeeCode}>
-                    {e.firstName} {e.lastName} ({e.employeeCode})
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+              <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 340 } }}>
+                <InputLabel>Select Employee</InputLabel>
+                <Select
+                  label="Select Employee"
+                  value={selectedEmpCode}
+                  onChange={(e) => setSelectedEmpCode(e.target.value)}
+                >
+                  {employees.map((e) => (
+                    <MenuItem key={e.id} value={e.employeeCode}>
+                      {e.firstName} {e.lastName} ({e.employeeCode})
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              {balanceYear !== null && (
+                <Chip
+                  size="small"
+                  color="primary"
+                  variant="outlined"
+                  label={`Active Leave Year: ${balanceYear}`}
+                  sx={{ fontWeight: 700 }}
+                />
+              )}
+            </Box>
           </Card>
 
           {loadingBal ? (
@@ -473,6 +496,8 @@ export default function LeaveManagementPage() {
                     <Typography variant="caption" color="text.secondary">
                       {b.leaveType === 'COMP_OFF' && compOffSummary
                         ? `Earned: ${compOffSummary.totalEarned}d • Remaining Credits: ${compOffSummary.remainingCredits}d • Pending: ${compOffSummary.pendingLeaveDays}d`
+                        : b.carriedForwardDays && b.carriedForwardDays > 0
+                        ? `Allocated: ${b.allocatedDays}d (New: ${b.newlyAllocatedDays ?? 0}d + Carried: ${b.carriedForwardDays}d) • Used: ${b.usedDays}d • Pending: ${b.pendingDays}d`
                         : `Allocated: ${b.allocatedDays}d • Used: ${b.usedDays}d • Pending: ${b.pendingDays}d`}
                     </Typography>
                   </CardContent>
@@ -484,7 +509,7 @@ export default function LeaveManagementPage() {
       )}
 
       {/* TAB 3: LEAVE POLICIES & PUBLIC HOLIDAYS */}
-      {tab === 'policies' && (
+      {effectiveTab === 'policies' && (
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '2fr 1fr' }, gap: 3 }}>
           <Card variant="outlined" sx={{ borderRadius: 3 }}>
             <CardContent sx={{ p: 3 }}>
@@ -609,6 +634,16 @@ export default function LeaveManagementPage() {
             </CardContent>
           </Card>
         </Box>
+      )}
+
+      {/* TAB 4: LEAVE YEAR & SETTLEMENT POLICY (ADMIN ONLY) */}
+      {isAdmin && effectiveTab === 'settlement' && (
+        <LeaveYearSettlementSection
+          employees={employees}
+          adminName={user?.fullName || user?.username || 'Administrator'}
+          onFeedback={(msg) => setFeedback(msg)}
+          onError={(msg) => setError(msg)}
+        />
       )}
 
       {/* Policy Edit Dialog */}

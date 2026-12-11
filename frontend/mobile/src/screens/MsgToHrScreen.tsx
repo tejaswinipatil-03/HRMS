@@ -88,10 +88,13 @@ export default function MsgToHrScreen() {
       setHrStaffList(staff);
       if (hier) setApprovers(hier);
 
+      const roleUpper = String(hier?.role || user?.appRole || 'EMPLOYEE').toUpperCase();
       const autoEmail =
-        hier?.role === 'HR_ADMIN' || hier?.role === 'SUPER_ADMIN'
+        roleUpper.includes('HR') || roleUpper.includes('ADMIN')
           ? 'admin@company.com'
-          : hier?.manager?.email || hier?.locationHrs?.[0]?.email || staff[0]?.email || '';
+          : roleUpper.includes('MANAGER')
+          ? hier?.locationHrs?.[0]?.email || staff[0]?.email || 'admin@company.com'
+          : hier?.manager?.email || 'admin@company.com';
       if (autoEmail) {
         setSelectedHrEmail(autoEmail);
       }
@@ -275,8 +278,7 @@ export default function MsgToHrScreen() {
                         return `Sent to ${hrNames || 'Location HR'} & Administrators`;
                       }
                       const mgrLabel = approvers?.manager ? `Manager ${approvers.manager.name}` : 'Assigned Manager';
-                      const hrNames = (approvers?.locationHrs || []).map((h) => h.name).join(', ');
-                      return `Sent to ${mgrLabel} & ${hrNames || 'Location HR'}`;
+                      return `Sent to ${mgrLabel} & Administrators`;
                     })()}
                   </Text>
                 </View>
@@ -517,7 +519,7 @@ export default function MsgToHrScreen() {
 
                       <View style={styles.historyCardFooter}>
                         <Text style={styles.historyCardHr}>
-                          Target HR: {targetHr}
+                          Sent To: {targetHr}
                         </Text>
                         <Text style={styles.historyCardTime}>
                           Tap to view details ›
@@ -617,9 +619,9 @@ export default function MsgToHrScreen() {
                 </View>
 
                 <View style={styles.modalInfoRow}>
-                  <Text style={styles.modalLabel}>Target HR:</Text>
+                  <Text style={styles.modalLabel}>Sent To:</Text>
                   <Text style={styles.modalValue}>
-                    {selectedHistoryItem.metadata?.hrEmail || 'HR'}
+                    {selectedHistoryItem.metadata?.hrEmail || 'Manager & Admin'}
                   </Text>
                 </View>
 
@@ -1008,11 +1010,18 @@ const styles = StyleSheet.create({
   },
   historyCardFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 10,
+    columnGap: 12,
+    rowGap: 6,
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
   historyCardHr: {
+    flexShrink: 1,
     fontSize: 11,
     color: palette.muted,
   },
@@ -1020,6 +1029,8 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#2563EB',
     fontWeight: '600',
+    marginLeft: 'auto',
+    flexShrink: 0,
   },
   decisionBannerApproved: {
     flexDirection: 'row',

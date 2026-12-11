@@ -129,7 +129,8 @@ async function resolveEmployeeOffice(
     const matched = officeList.find(
       (o) =>
         o.id?.toLowerCase() === idLower ||
-        o.code?.toLowerCase() === idLower,
+        o.code?.toLowerCase() === idLower ||
+        o.uuid?.toLowerCase() === idLower,
     );
     if (matched) return matched;
   }
@@ -184,10 +185,11 @@ async function resolveEmployeeOffices(
       const matched = officeList.find((o) => {
         const oId = o.id?.toLowerCase();
         const oCode = o.code?.toLowerCase();
+        const oUuid = o.uuid?.toLowerCase();
         const oName = o.name?.toLowerCase();
         return (
-          (targetId && oId === targetId) ||
-          (targetCode && oCode === targetCode) ||
+          (targetId && (oId === targetId || oUuid === targetId)) ||
+          (targetCode && (oCode === targetCode || oUuid === targetCode)) ||
           (targetName && oName === targetName)
         );
       });
@@ -215,7 +217,10 @@ async function resolveEmployeeOffices(
     for (const officeId of profile.officeIds) {
       const idLower = officeId.trim().toLowerCase();
       const matched = officeList.find(
-        (o) => o.id?.toLowerCase() === idLower || o.code?.toLowerCase() === idLower,
+        (o) =>
+          o.id?.toLowerCase() === idLower ||
+          o.code?.toLowerCase() === idLower ||
+          o.uuid?.toLowerCase() === idLower,
       );
       if (matched) {
         addOffice(matched);
@@ -299,6 +304,9 @@ export default function EmployeeHomeScreen() {
 
   // Concurrency & Cache refs
   const isVerifyingRef = useRef(false);
+  const pendingReverifyRef = useRef(false);
+  const employeeProfileRef = useRef<EmployeeProfile | null>(employeeProfile);
+  employeeProfileRef.current = employeeProfile;
   const isPromptingLocationRef = useRef(false);
   const officesCacheRef = useRef<Office[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -452,7 +460,12 @@ export default function EmployeeHomeScreen() {
     async (arg?: unknown, shouldPromptArg?: boolean) => {
       const forceRefreshOffices = typeof arg === 'boolean' ? arg : false;
       const shouldPrompt = shouldPromptArg !== undefined ? shouldPromptArg : true;
-      if (isVerifyingRef.current) return;
+      if (isVerifyingRef.current) {
+        if (forceRefreshOffices) {
+          pendingReverifyRef.current = true;
+        }
+        return;
+      }
       isVerifyingRef.current = true;
       setVerifyingGeofence(true);
       setLocationError(null);
@@ -473,7 +486,8 @@ export default function EmployeeHomeScreen() {
                 timerRef.current = null;
               }
 
-              const empId = employeeProfile?.employeeCode || employeeProfile?.id;
+              const activeProfile = employeeProfileRef.current;
+              const empId = activeProfile?.employeeCode || activeProfile?.id;
               const officeTarget =
                 current.officeId || assignedOffice?.id || assignedOffice?.code || 'OFFICE';
 
@@ -559,26 +573,66 @@ export default function EmployeeHomeScreen() {
         }
 
         // Step D: Strictly resolve employee's assigned offices (multi-location access)
-        const assignedList = await resolveEmployeeOffices(employeeProfile, currentOffices);
+        const activeProfile = employeeProfileRef.current;
+        let assignedList = await resolveEmployeeOffices(activeProfile, currentOffices);
+        if (assignedList.length === 0 && !forceRefreshOffices) {
+          try {
+            const refreshedOffices = await getOffices();
+            officesCacheRef.current = refreshedOffices;
+            setOffices(refreshedOffices);
+            assignedList = await resolveEmployeeOffices(activeProfile, refreshedOffices);
+          } catch {
+            // non-fatal
+          }
+        }
         setAssignedOfficesList(assignedList);
 
         // If no office is assigned to employee, stop here and leave geofenceResult null
         if (assignedList.length === 0) {
           setAssignedOffice(null);
           setGeofenceResult(null);
+          const profileClaimsOffice = Boolean(
+            activeProfile?.officeLocationId ||
+              activeProfile?.primaryOfficeId ||
+              activeProfile?.assignedOffice?.id ||
+              activeProfile?.assignedOffice?.code ||
+              (Array.isArray(activeProfile?.assignedOffices) &&
+                activeProfile.assignedOffices.length > 0) ||
+              (Array.isArray(activeProfile?.officeIds) && activeProfile.officeIds.length > 0),
+          );
+          if (profileClaimsOffice) {
+            setApiError(true);
+            setLocationError('Could not load assigned office details. Tap to retry.');
+          }
           return;
         }
 
-        // Step E: Get current GPS position with High accuracy
-        const pos = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        });
+        // Step E: Get current GPS position with High accuracy (with indoor Balanced/last-known fallback)
+        let pos: Location.LocationObject | null = null;
+        try {
+          pos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          });
+        } catch {
+          try {
+            pos = await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+          } catch {
+            pos = await Location.getLastKnownPositionAsync({ maxAge: 120000 });
+          }
+        }
+        if (!pos) {
+          throw new Error('Could not acquire device GPS location.');
+        }
         if (Boolean((pos as any)?.mocked)) {
           Alert.alert(
             "Security Alert",
             "Spoofed or Mock Location detected! Please disable fake GPS apps to record attendance."
           );
           setGeofenceResult(null);
+          setApiError(true);
+          setLocationError('Spoofed or Mock Location detected. Disable fake GPS apps.');
           return;
         }
         setLocation(pos.coords);
@@ -667,7 +721,7 @@ export default function EmployeeHomeScreen() {
           // Return inside boundary -> Auto-resume PAUSED session (immediate)
           const activeSessionForTransition = activeSessionRef.current;
           if (activeSessionForTransition && !isTransitioningRef.current) {
-            const empId = employeeProfile?.employeeCode || employeeProfile?.id;
+            const empId = activeProfile?.employeeCode || activeProfile?.id;
             const officeTarget = targetOffice.code || targetOffice.id;
 
             if (activeSessionForTransition.status === 'WORKING' && !result.isInside) {
@@ -774,6 +828,10 @@ export default function EmployeeHomeScreen() {
       } finally {
         isVerifyingRef.current = false;
         setVerifyingGeofence(false);
+        if (pendingReverifyRef.current) {
+          pendingReverifyRef.current = false;
+          void checkLocationAndGeofence(true, false);
+        }
       }
     },
     [employeeProfile],
@@ -783,7 +841,10 @@ export default function EmployeeHomeScreen() {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      await refreshProfile();
+      const latestProfile = await refreshProfile();
+      if (latestProfile) {
+        employeeProfileRef.current = latestProfile;
+      }
     } catch {
       // non-fatal
     }
@@ -799,13 +860,16 @@ export default function EmployeeHomeScreen() {
     let isMounted = true;
     void (async () => {
       try {
-        await refreshProfile();
+        const latestProfile = await refreshProfile();
+        if (latestProfile) {
+          employeeProfileRef.current = latestProfile;
+        }
       } catch {
         // non-fatal
       }
       if (isMounted) {
         loadAttendance();
-        checkLocationAndGeofence();
+        checkLocationAndGeofence(true);
         loadUnreadCount();
       }
     })();
@@ -815,7 +879,7 @@ export default function EmployeeHomeScreen() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-verify strictly when employee office location identity changes
-  const officeKey = `${employeeProfile?.officeLocationId || ''}_${employeeProfile?.officeLocationName || ''}_${employeeProfile?.assignedOffice?.id || ''}`;
+  const officeKey = `${employeeProfile?.officeLocationId || ''}_${employeeProfile?.officeLocationName || ''}_${employeeProfile?.assignedOffice?.id || ''}_${(employeeProfile?.assignedOffices || []).map((o) => o.code || o.id).join(',')}_${(employeeProfile?.officeIds || []).join(',')}`;
   const lastOfficeKeyRef = useRef(officeKey);
 
   useEffect(() => {
@@ -1293,8 +1357,12 @@ export default function EmployeeHomeScreen() {
   const isPaused = activeSession?.status === 'PAUSED';
   const hasAssignedOffice = Boolean(
     assignedOffice ||
+    assignedOfficesList.length > 0 ||
     employeeProfile?.officeLocationId ||
-    employeeProfile?.assignedOffice?.id,
+    employeeProfile?.primaryOfficeId ||
+    employeeProfile?.assignedOffice?.id ||
+    (Array.isArray(employeeProfile?.assignedOffices) && employeeProfile.assignedOffices.length > 0) ||
+    (Array.isArray(employeeProfile?.officeIds) && employeeProfile.officeIds.length > 0),
   );
 
   let geofenceUIState: GeofenceUIState = 'NO_OFFICE';
@@ -1308,7 +1376,9 @@ export default function EmployeeHomeScreen() {
     geofenceUIState = 'GPS_DISABLED';
   } else if (apiError) {
     geofenceUIState = 'API_ERROR';
-  } else if (geofenceResult?.isInside) {
+  } else if (!geofenceResult) {
+    geofenceUIState = 'CHECKING';
+  } else if (geofenceResult.isInside) {
     geofenceUIState = 'INSIDE';
   } else {
     geofenceUIState = 'OUTSIDE';
@@ -1605,7 +1675,7 @@ export default function EmployeeHomeScreen() {
 
                   <TouchableOpacity
                     style={styles.refreshOfficeBtn}
-                    onPress={checkLocationAndGeofence}
+                    onPress={() => void checkLocationAndGeofence(true, true)}
                     disabled={verifyingGeofence}
                     activeOpacity={0.7}
                   >
@@ -1640,8 +1710,8 @@ export default function EmployeeHomeScreen() {
                     <MaterialCommunityIcons name="alert-circle-outline" size={14} color="#D97706" />
                     <Text style={styles.outsideTextCompact}>
                       Outside boundary
-                      {Boolean(geofenceResult?.distanceToBoundaryMeters)
-                        ? ` (~${Math.round(geofenceResult!.distanceToBoundaryMeters)}m away)`
+                      {typeof geofenceResult?.distanceToBoundaryMeters === 'number'
+                        ? ` (~${Math.round(geofenceResult.distanceToBoundaryMeters)}m away)`
                         : ''}
                     </Text>
                   </View>
@@ -1673,7 +1743,7 @@ export default function EmployeeHomeScreen() {
                 )}
 
                 {geofenceUIState === 'API_ERROR' && (
-                  <TouchableOpacity onPress={checkLocationAndGeofence} style={styles.errorNoticeCompact}>
+                  <TouchableOpacity onPress={() => void checkLocationAndGeofence(true, true)} style={styles.errorNoticeCompact}>
                     <MaterialCommunityIcons name="cloud-alert" size={14} color={palette.error} />
                     <Text style={styles.errorTextCompact}>Verification error • Tap to retry</Text>
                   </TouchableOpacity>
@@ -2059,7 +2129,7 @@ export default function EmployeeHomeScreen() {
                   {geofenceUIState === 'API_ERROR' && (
                     <View>
                       <AppButton
-                        onPress={checkLocationAndGeofence}
+                        onPress={() => void checkLocationAndGeofence(true, true)}
                         loading={verifyingGeofence}
                         style={[styles.actionBtn, { backgroundColor: '#D97706' }]}
                         textColor="#FFFFFF"
@@ -2216,7 +2286,8 @@ export default function EmployeeHomeScreen() {
                 const current = activeSessionRef.current;
                 if (current && current.status === 'WORKING') {
                   try {
-                    const empId = employeeProfile?.employeeCode || employeeProfile?.id;
+                    const activeProfile = employeeProfileRef.current;
+              const empId = activeProfile?.employeeCode || activeProfile?.id;
                     const officeTarget =
                       current.officeId || assignedOffice?.id || assignedOffice?.code || 'OFFICE';
                     await recordGeofenceExit(

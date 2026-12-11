@@ -34,7 +34,11 @@ export function NotificationBell() {
   // Synchronize incoming real-time notifications from NotificationContext
   useEffect(() => {
     if (latestNotification && isNotificationVisibleToUser(latestNotification, user)) {
-      setNotifications((prev) => [latestNotification as any, ...prev.slice(0, 19)]);
+      setNotifications((prev) =>
+        prev.some((n) => n.id === latestNotification.id)
+          ? prev
+          : [latestNotification as any, ...prev.slice(0, 19)],
+      );
     }
   }, [latestNotification, user]);
 

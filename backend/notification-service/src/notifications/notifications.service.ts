@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
@@ -15,25 +16,44 @@ export class NotificationsService {
     private readonly emailService: EmailService,
   ) { }
 
-  async create(dto: CreateNotificationDto) {
+  private async generateNotificationId(attempt: number): Promise<string> {
     const count = await this.prisma.notification.count();
-    let cleanId = `NOTIF-${String(count + 1).padStart(3, '0')}`;
-    const exists = await this.prisma.notification.findUnique({ where: { id: cleanId } });
-    if (exists) {
-      cleanId = `NOTIF-${Date.now().toString().slice(-6)}`;
+    if (attempt === 0) {
+      const seqId = `NOTIF-${String(count + 1).padStart(3, '0')}`;
+      const exists = await this.prisma.notification.findUnique({ where: { id: seqId }, select: { id: true } });
+      if (!exists) {
+        return seqId;
+      }
     }
+    const uniqueSuffix = randomBytes(3).toString('hex').toUpperCase();
+    return `NOTIF-${String(count + 1 + attempt).padStart(3, '0')}-${uniqueSuffix}`;
+  }
 
-    const notification = await this.prisma.notification.create({
-      data: {
-        id: cleanId,
-        recipientId: dto.recipientId,
-        recipientType: dto.recipientType || 'EMPLOYEE',
-        type: dto.type,
-        title: dto.title,
-        body: dto.body,
-        metadata: dto.metadata || {},
-      },
-    });
+  async create(dto: CreateNotificationDto) {
+    let notification: any;
+    const maxAttempts = 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const cleanId = await this.generateNotificationId(attempt);
+      try {
+        notification = await this.prisma.notification.create({
+          data: {
+            id: cleanId,
+            recipientId: dto.recipientId,
+            recipientType: dto.recipientType || 'EMPLOYEE',
+            type: dto.type,
+            title: dto.title,
+            body: dto.body,
+            metadata: dto.metadata || {},
+          },
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < maxAttempts - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     const sanitized = this.sanitizeNotification(notification);
 
@@ -122,10 +142,14 @@ export class NotificationsService {
         recipientName = meta.employeeCode;
         to = meta.employeeCode;
         recipientDisplay = meta.employeeCode;
-      } else if (meta.email) {
-        recipientName = meta.email;
-        to = meta.email;
-        recipientDisplay = meta.email;
+      } else if (meta.recipientEmail || meta.email) {
+        recipientName = meta.recipientEmail || meta.email;
+        to = recipientName;
+        recipientDisplay = recipientName;
+      } else if (item.recipientId && item.recipientId.includes('@')) {
+        recipientName = item.recipientId;
+        to = item.recipientId;
+        recipientDisplay = item.recipientId;
       } else {
         recipientName = item.recipientId && item.recipientId.startsWith('EMP-') ? item.recipientId : 'Staff Member';
         to = recipientName;
@@ -240,6 +264,8 @@ export class NotificationsService {
       // Admin sees Admin broadcasts, Admin-targeted requests (Manager & HR requests), and personal emails
       orConditions.push({ recipientId: 'ADMIN' });
       orConditions.push({ recipientType: 'ADMIN' });
+      orConditions.push({ recipientId: { contains: 'admin@' } });
+      orConditions.push({ metadata: { path: '$.recipientEmail', string_contains: 'admin@' } });
 
       if (cleanEmail) {
         orConditions.push({ recipientId: cleanEmail });
@@ -301,7 +327,6 @@ export class NotificationsService {
       if (cleanEmail) {
         orConditions.push({ recipientId: cleanEmail });
         orConditions.push({ metadata: { path: '$.recipientEmail', equals: cleanEmail } });
-        orConditions.push({ metadata: { path: '$.targetManagerEmail', equals: cleanEmail } });
         orConditions.push({ metadata: { path: '$.senderEmail', equals: cleanEmail } });
       }
       if (cleanCallerUserId) {
@@ -312,7 +337,14 @@ export class NotificationsService {
       return {
         AND: [
           { OR: orConditions },
-          { type: { notIn: entryLeaveTypes } },
+          {
+            NOT: {
+              AND: [
+                { type: { in: entryLeaveTypes } },
+                { OR: [{ recipientId: 'ALL' }, { recipientType: 'BROADCAST' }] },
+              ],
+            },
+          },
           { recipientType: { notIn: ['ADMIN', 'HR'] } },
           { recipientId: { notIn: ['ADMIN', 'HR'] } },
         ],

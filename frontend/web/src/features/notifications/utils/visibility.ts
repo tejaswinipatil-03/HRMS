@@ -87,35 +87,41 @@ export function isNotificationVisibleToUser(
   }
 
   // 4. Approval Requests:
-  // - Admin: requests targeted to Admin (HR_AND_ADMIN / ADMIN_ONLY / explicit Admin)
-  // - HR: requests targeted to them or generic HR (never ADMIN_ONLY)
-  // - MANAGER: requests targeted directly to this Manager as targetManagerEmail
+  // - Admin: requests targeted to Admin (already matched via isAdminTarget or Direct Match above)
+  // - HR: requests targeted to them or generic HR (never ADMIN_ONLY or another manager's copy)
+  // - MANAGER: requests targeted directly to this Manager (never HR_AND_ADMIN)
   if (REQUEST_TYPES.has(item.type)) {
     if (role === 'ADMIN') {
-      if (approverScope === 'MANAGER_AND_HR') {
-        return recipIdLower === 'admin' || (Boolean(userEmail) && itemRecipEmail === userEmail);
-      }
-      return true;
+      return recipIdLower === 'admin' || (Boolean(userEmail) && itemRecipEmail === userEmail);
     }
     if (role === 'HR') {
+      if (approverScope === 'MANAGER_AND_ADMIN') {
+        return false;
+      }
       const targetHrEmails = Array.isArray(meta.targetHrEmails)
         ? (meta.targetHrEmails as unknown[]).map((e) => String(e).trim().toLowerCase())
         : [];
       const target = (itemRecipEmail || recipIdLower).trim();
-      if (Boolean(userEmail) && targetHrEmails.includes(userEmail)) return true;
-      return !target || target === 'hr' || target === 'hr@company.com' || (Boolean(userEmail) && target === userEmail);
+      const isGenericHrTarget = !target || target === 'hr' || target === 'hr@company.com';
+      if (Boolean(userEmail) && targetHrEmails.includes(userEmail) && (isGenericHrTarget || target === userEmail)) {
+        return true;
+      }
+      return isGenericHrTarget || (Boolean(userEmail) && target === userEmail);
     }
     if (role === 'MANAGER') {
-      return Boolean(userEmail) && targetManagerEmail === userEmail && approverScope !== 'HR_AND_ADMIN';
+      return (
+        Boolean(userEmail) &&
+        (itemRecipEmail === userEmail ||
+          recipIdLower === userEmail ||
+          (!itemRecipEmail && targetManagerEmail === userEmail)) &&
+        approverScope !== 'HR_AND_ADMIN'
+      );
     }
     return false;
   }
 
-  // 5. Specific-recipient messages (Admins also see HR-targeted items)
+  // 5. Specific-recipient messages (direct recipient already matched in step 2)
   if (targetMode === 'SPECIFIC' || recipType === 'INDIVIDUAL') {
-    if (role === 'ADMIN' && itemRecipEmail.includes('hr')) {
-      return true;
-    }
     return false;
   }
 

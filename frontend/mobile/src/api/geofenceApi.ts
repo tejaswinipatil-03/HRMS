@@ -2,6 +2,7 @@ import { geofenceClient } from './client';
 
 export interface Office {
   id: string;
+  uuid?: string;
   code: string;
   name: string;
   address?: string | null;

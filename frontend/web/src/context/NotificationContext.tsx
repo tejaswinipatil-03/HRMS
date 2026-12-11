@@ -48,7 +48,11 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       return;
     }
     try {
-      const count = await fetchUnreadCount();
+      const count = await fetchUnreadCount(
+        recipientIdentifier,
+        user.email,
+        user.appRole || undefined,
+      );
       setUnreadCount(count);
       prevCountRef.current = count;
     } catch {
@@ -110,18 +114,29 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           ].includes(newNotif.type);
           const isStaff = user?.appRole === 'ADMIN' || user?.appRole === 'HR';
 
-          if (!isEntryLeave && !isNotificationVisibleToUser(newNotif, user)) {
+          if (isEntryLeave) {
+            if (isStaff) {
+              // Silent live-monitor telemetry for Admin/HR only; never bumps unread count or shows toasts
+              setLatestNotification(newNotif);
+            } else if (isNotificationVisibleToUser(newNotif, user)) {
+              setUnreadCount((prev) => prev + 1);
+              setLatestNotification(newNotif);
+              setToastNotification(newNotif);
+              setTimeout(() => {
+                if (isMounted) void refreshUnreadCount();
+              }, 600);
+            }
+            return;
+          }
+
+          if (!isNotificationVisibleToUser(newNotif, user)) {
             return;
           }
 
           // Increment count immediately in real time
           setUnreadCount((prev) => prev + 1);
           setLatestNotification(newNotif);
-
-          // For HR and Admin, entry/leave telemetry updates dashboards without disruptive popup toasts
-          if (!isStaff || !isEntryLeave) {
-            setToastNotification(newNotif);
-          }
+          setToastNotification(newNotif);
 
           // Also trigger server count sync in background to confirm exact count
           setTimeout(() => {

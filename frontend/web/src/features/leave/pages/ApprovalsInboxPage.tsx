@@ -164,7 +164,10 @@ export default function ApprovalsInboxPage() {
             return scopedEmployeeIds.has(item.employeeId);
           }
 
-          // HR: scoped to office jurisdiction
+          // HR: scoped to office jurisdiction; Employee requests (MANAGER_AND_ADMIN) go to Manager + Admin only
+          if (approverScope === 'MANAGER_AND_ADMIN') {
+            return false;
+          }
           if (scope.isScoped && !scopedEmployeeIds.has(item.employeeId)) {
             return false;
           }

@@ -1,4 +1,4 @@
-import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ApprovalStatus, LeaveDayType, LeaveType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AppException } from '../../common/exceptions/app.exception';
@@ -18,6 +18,7 @@ import {
 import { AdjustLeaveBalanceDto, ApplyLeaveDto, ReviewDecisionDto } from '../dto/leave.dto';
 import { CompOffService } from './comp-off.service';
 import { LeavePolicyService } from './leave-policy.service';
+import { LeaveSettlementService } from './leave-settlement.service';
 
 @Injectable()
 export class LeaveService {
@@ -29,6 +30,7 @@ export class LeaveService {
     private readonly compOffService: CompOffService,
     @Inject(EMPLOYEE_PROVIDER) private readonly employeeProvider: EmployeeProvider,
     private readonly notificationClient: NotificationClientService,
+    @Optional() private readonly settlementService?: LeaveSettlementService,
   ) {}
 
   private async resolveEmployeeContext(rawEmployeeId: string): Promise<{
@@ -78,8 +80,12 @@ export class LeaveService {
     });
   }
 
-  async getBalances(employeeId: string, year?: number) {
-    const targetYear = year || new Date().getUTCFullYear();
+  async getBalances(employeeId: string, year?: number, companyId = 'DEFAULT') {
+    const targetYear =
+      year ||
+      (this.settlementService
+        ? await this.settlementService.getCurrentActiveLeaveYear(companyId)
+        : new Date().getUTCFullYear());
     const emp = await this.resolveEmployeeContext(employeeId);
     const policies = await this.policyService.getPolicies(false);
 
@@ -101,6 +107,8 @@ export class LeaveService {
           description: policy.description,
           year: targetYear,
           allocatedDays: compOffWallet.totalEarned,
+          newlyAllocatedDays: compOffWallet.totalEarned,
+          carriedForwardDays: 0,
           usedDays: Number((compOffWallet.totalEarned - compOffWallet.remainingCredits).toFixed(2)),
           pendingDays: compOffWallet.pendingLeaveDays,
           availableDays: compOffWallet.availableDays,
@@ -120,6 +128,11 @@ export class LeaveService {
           : policy.annualQuotaDays !== null
           ? policy.annualQuotaDays
           : 0;
+      const carriedForwardDays = row?.carriedForwardDays ?? 0;
+      const newlyAllocatedDays =
+        row?.newlyAllocatedDays !== null && row?.newlyAllocatedDays !== undefined
+          ? row.newlyAllocatedDays
+          : Math.max(0, Number((allocated - carriedForwardDays).toFixed(2)));
       const used = row?.usedDays ?? 0;
       const pending = row?.pendingDays ?? 0;
       const available =
@@ -133,6 +146,8 @@ export class LeaveService {
         description: policy.description,
         year: targetYear,
         allocatedDays: allocated,
+        newlyAllocatedDays,
+        carriedForwardDays,
         usedDays: used,
         pendingDays: pending,
         availableDays: available,
@@ -248,7 +263,9 @@ export class LeaveService {
       );
     }
 
-    const leaveYear = startUtc.getUTCFullYear();
+    const leaveYear = this.settlementService
+      ? await this.settlementService.resolveLeaveYearForDate(startUtc)
+      : startUtc.getUTCFullYear();
     const approvers = this.employeeProvider.getHierarchyApprovers
       ? await this.employeeProvider.getHierarchyApprovers(emp.canonicalId)
       : null;
@@ -347,6 +364,7 @@ export class LeaveService {
           status: ApprovalStatus.PENDING,
           metadata: {
             ...(dto.metadata || {}),
+            leaveYear,
             employeeName,
             employeeEmail,
             departmentName,
@@ -412,7 +430,8 @@ export class LeaveService {
     assertCanReviewByHierarchy(request.employeeId, emp.candidateIds, request.metadata, reviewerAuth);
     const isApproved = dto.status === 'APPROVED';
     const reviewerName = dto.reviewerName?.trim() || dto.reviewerEmail?.trim() || 'HR Administrator';
-    const leaveYear = request.startDate.getUTCFullYear();
+    const metaYear = Number((request.metadata as Record<string, any> | null)?.leaveYear);
+    const leaveYear = Number.isFinite(metaYear) && metaYear > 0 ? metaYear : request.startDate.getUTCFullYear();
     const now = new Date();
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -528,7 +547,8 @@ export class LeaveService {
       throw new AppException(ErrorCodes.FORBIDDEN, 'Cannot cancel another employee leave', HttpStatus.FORBIDDEN);
     }
 
-    const leaveYear = request.startDate.getUTCFullYear();
+    const metaYear = Number((request.metadata as Record<string, any> | null)?.leaveYear);
+    const leaveYear = Number.isFinite(metaYear) && metaYear > 0 ? metaYear : request.startDate.getUTCFullYear();
     return this.prisma.$transaction(async (tx) => {
       const bal = await tx.leaveBalance.findUnique({
         where: {
@@ -634,6 +654,17 @@ export class LeaveService {
 
   async adjustBalance(dto: AdjustLeaveBalanceDto) {
     const emp = await this.resolveEmployeeContext(dto.employeeId);
+    const existing = await this.prisma.leaveBalance.findUnique({
+      where: {
+        employeeId_year_leaveType: {
+          employeeId: emp.canonicalId,
+          year: dto.year,
+          leaveType: dto.leaveType,
+        },
+      },
+    });
+    const carriedForwardDays = Math.min(existing?.carriedForwardDays ?? 0, dto.allocatedDays);
+    const newlyAllocatedDays = Math.max(0, dto.allocatedDays - carriedForwardDays);
     return this.prisma.leaveBalance.upsert({
       where: {
         employeeId_year_leaveType: {
@@ -642,12 +673,18 @@ export class LeaveService {
           leaveType: dto.leaveType,
         },
       },
-      update: { allocatedDays: dto.allocatedDays },
+      update: {
+        allocatedDays: dto.allocatedDays,
+        carriedForwardDays,
+        newlyAllocatedDays,
+      },
       create: {
         employeeId: emp.canonicalId,
         year: dto.year,
         leaveType: dto.leaveType,
         allocatedDays: dto.allocatedDays,
+        newlyAllocatedDays: dto.allocatedDays,
+        carriedForwardDays: 0,
         usedDays: 0,
         pendingDays: 0,
       },

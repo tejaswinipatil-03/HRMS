@@ -800,11 +800,7 @@ export class EmployeeService implements OnModuleInit {
     const page = query.page ?? 1;
     const limit = isPaginated ? query.limit! : 10000;
 
-    const where: Prisma.EmployeeWhereInput = {
-      NOT: {
-        email: { contains: '.hr@' },
-      },
-    };
+    const where: Prisma.EmployeeWhereInput = {};
 
     if (query.departmentId) {
       where.department = {
@@ -900,13 +896,7 @@ export class EmployeeService implements OnModuleInit {
    */
   async getDashboardMetrics() {
     const [employeeCount, departmentCount] = await Promise.all([
-      this.prisma.employee.count({
-        where: {
-          NOT: {
-            email: { contains: '.hr@' },
-          },
-        },
-      }),
+      this.prisma.employee.count(),
       this.prisma.department.count(),
     ]);
     return { employeeCount, departmentCount };
@@ -1604,6 +1594,7 @@ export class EmployeeService implements OnModuleInit {
       profilePhotoUrl: formatted.profilePhotoUrl || null,
       bloodGroup: formatted.bloodGroup || null,
       alternatePhone: formatted.alternatePhone || null,
+      dateOfJoining: formatted.dateOfJoining || null,
     };
   }
 

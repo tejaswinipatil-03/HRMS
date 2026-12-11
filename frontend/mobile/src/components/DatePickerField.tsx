@@ -56,7 +56,9 @@ export function DatePickerField({
         onPress={() => setShow((prev) => !prev)}
       >
         <MaterialCommunityIcons name="calendar-month-outline" size={20} color={palette.primary} />
-        <Text style={styles.valueText}>{value || placeholder}</Text>
+        <Text style={styles.valueText} numberOfLines={1}>
+          {value || placeholder}
+        </Text>
         <MaterialCommunityIcons
           name={show && Platform.OS === 'ios' ? 'chevron-up' : 'chevron-down'}
           size={18}
@@ -87,6 +89,7 @@ export function DatePickerField({
 
 const styles = StyleSheet.create({
   button: {
+    minHeight: 46,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -99,6 +102,7 @@ const styles = StyleSheet.create({
   },
   valueText: {
     flex: 1,
+    flexShrink: 1,
     fontSize: 14,
     fontWeight: '600',
     color: palette.ink,
@@ -110,9 +114,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: palette.border,
     overflow: 'hidden',
+    alignItems: 'center',
   },
   doneBtn: {
     alignSelf: 'flex-end',
+    minHeight: 40,
+    justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 8,
   },

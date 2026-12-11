@@ -26,7 +26,12 @@ export function ScreenHeader({ title, onBack, rightAction }: ScreenHeaderProps) 
         <View style={styles.placeholder} />
       )}
 
-      <Text style={styles.title} numberOfLines={1}>
+      <Text
+        style={styles.title}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
+      >
         {title}
       </Text>
 
@@ -39,7 +44,8 @@ export function ScreenHeader({ title, onBack, rightAction }: ScreenHeaderProps) 
 
 const styles = StyleSheet.create({
   container: {
-    height: 56,
+    minHeight: 56,
+    paddingVertical: 6,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -64,6 +70,7 @@ const styles = StyleSheet.create({
     color: palette.ink,
     textAlign: 'center',
     flex: 1,
+    paddingHorizontal: 8,
   },
   rightActionContainer: {
     minWidth: 36,

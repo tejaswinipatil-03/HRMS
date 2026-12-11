@@ -257,86 +257,74 @@ export class ExceptionsService {
 
     // Notify employee of exception decision
     const empName = meta.employeeName || exception.employeeId;
-    if (isApproved) {
-      void this.notificationClient.sendNotification({
-        recipientId: exception.employeeId,
-        type: 'SPECIAL_CONDITION_APPROVED',
-        title: 'Special Condition Approved',
-        body: `HR approved your request for +${additionalHours} hours on ${dateFormatted}.`,
-        metadata: {
-          exceptionId: exception.id,
-          type: exception.type,
-          status: updated.status,
-          additionalHours,
-          attendanceDate: dateFormatted,
-          to: empName,
-          from: approverName,
-        },
-      });
+    const notifType = isApproved ? 'SPECIAL_CONDITION_APPROVED' : 'SPECIAL_CONDITION_REJECTED';
 
-      // Also notify the targeted approver (Admin or specific HR) without leaking to unrelated HR users
-      const auditTarget = resolveApproverRecipient(meta.hrEmail);
-      void this.notificationClient.sendNotification({
-        recipientId: auditTarget.recipientId,
-        recipientType: auditTarget.recipientType,
-        type: 'SPECIAL_CONDITION_APPROVED',
-        title: 'Special Condition Request Approved',
-        body: `${approverName} approved the special request for ${empName} (+${additionalHours}h on ${dateFormatted}).`,
-        metadata: {
-          exceptionId: exception.id,
-          type: exception.type,
-          status: updated.status,
-          additionalHours,
-          attendanceDate: dateFormatted,
-          employeeId: exception.employeeId,
-          employeeName: empName,
-          approvedBy: approverName,
-          approvedByUserId: approverUserId,
-          comment: dto.comment,
-          hrEmail: auditTarget.normalizedEmail,
-          recipientEmail: auditTarget.normalizedEmail,
-          to: auditTarget.recipientType === 'ADMIN' ? 'Administrators' : 'Human Resources',
-          from: approverName,
-        },
-      });
-    } else {
-      void this.notificationClient.sendNotification({
-        recipientId: exception.employeeId,
-        type: 'SPECIAL_CONDITION_REJECTED',
-        title: 'Special Condition Request Rejected',
-        body: `Your request for additional working hours on ${dateFormatted} was rejected by HR.`,
-        metadata: {
-          exceptionId: exception.id,
-          type: exception.type,
-          status: updated.status,
-          attendanceDate: dateFormatted,
-          to: empName,
-          from: approverName,
-        },
-      });
+    void this.notificationClient.sendNotification({
+      recipientId: exception.employeeId,
+      type: notifType,
+      title: isApproved ? 'Special Condition Approved' : 'Special Condition Request Rejected',
+      body: isApproved
+        ? `HR approved your request for +${additionalHours} hours on ${dateFormatted}.`
+        : `Your request for additional working hours on ${dateFormatted} was rejected by HR.`,
+      metadata: {
+        exceptionId: exception.id,
+        type: exception.type,
+        status: updated.status,
+        ...(isApproved ? { additionalHours } : {}),
+        attendanceDate: dateFormatted,
+        to: empName,
+        from: approverName,
+      },
+    });
 
-      // Also notify the targeted approver of exception rejection without leaking to unrelated HR users
-      const auditTarget = resolveApproverRecipient(meta.hrEmail);
+    // Notify the targeted approver and Administrators without leaking to unrelated HR users
+    const auditTarget = resolveApproverRecipient(meta.hrEmail);
+    const auditTitle = isApproved
+      ? 'Special Condition Request Approved'
+      : 'Special Condition Request Rejected';
+    const auditBody = isApproved
+      ? `${approverName} approved the special request for ${empName} (+${additionalHours}h on ${dateFormatted}).`
+      : `${approverName} rejected the special request for ${empName} on ${dateFormatted}.`;
+    const baseAuditMeta = {
+      exceptionId: exception.id,
+      type: exception.type,
+      status: updated.status,
+      ...(isApproved ? { additionalHours } : {}),
+      attendanceDate: dateFormatted,
+      employeeId: exception.employeeId,
+      employeeName: empName,
+      approvedBy: approverName,
+      approvedByUserId: approverUserId,
+      comment: dto.comment,
+      from: approverName,
+    };
+
+    void this.notificationClient.sendNotification({
+      recipientId: auditTarget.recipientId,
+      recipientType: auditTarget.recipientType,
+      type: notifType,
+      title: auditTitle,
+      body: auditBody,
+      metadata: {
+        ...baseAuditMeta,
+        hrEmail: auditTarget.normalizedEmail,
+        recipientEmail: auditTarget.normalizedEmail,
+        to: auditTarget.recipientType === 'ADMIN' ? 'Administrators' : 'Human Resources',
+      },
+    });
+
+    if (auditTarget.recipientType !== 'ADMIN') {
       void this.notificationClient.sendNotification({
-        recipientId: auditTarget.recipientId,
-        recipientType: auditTarget.recipientType,
-        type: 'SPECIAL_CONDITION_REJECTED',
-        title: 'Special Condition Request Rejected',
-        body: `${approverName} rejected the special request for ${empName} on ${dateFormatted}.`,
+        recipientId: 'ADMIN',
+        recipientType: 'ADMIN',
+        type: notifType,
+        title: auditTitle,
+        body: auditBody,
         metadata: {
-          exceptionId: exception.id,
-          type: exception.type,
-          status: updated.status,
-          attendanceDate: dateFormatted,
-          employeeId: exception.employeeId,
-          employeeName: empName,
-          approvedBy: approverName,
-          approvedByUserId: approverUserId,
-          comment: dto.comment,
-          hrEmail: auditTarget.normalizedEmail,
-          recipientEmail: auditTarget.normalizedEmail,
-          to: auditTarget.recipientType === 'ADMIN' ? 'Administrators' : 'Human Resources',
-          from: approverName,
+          ...baseAuditMeta,
+          hrEmail: 'admin@company.com',
+          recipientEmail: 'admin@company.com',
+          to: 'Administrators',
         },
       });
     }

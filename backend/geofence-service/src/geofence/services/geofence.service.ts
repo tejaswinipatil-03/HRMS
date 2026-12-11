@@ -120,6 +120,7 @@ export class GeofenceService {
 
     return offices.map((o: any) => ({
       id: o.code || o.id,
+      uuid: o.id,
       code: o.code,
       name: o.name,
       address: o.address,

@@ -83,6 +83,12 @@ function createInMemoryLeavePrisma() {
           } else if (update?.allocatedDays !== undefined) {
             next.allocatedDays = update.allocatedDays;
           }
+          if (update?.carriedForwardDays !== undefined) {
+            next.carriedForwardDays = update.carriedForwardDays;
+          }
+          if (update?.newlyAllocatedDays !== undefined) {
+            next.newlyAllocatedDays = update.newlyAllocatedDays;
+          }
           balances.set(key, next);
           return next;
         }
@@ -515,7 +521,7 @@ describe('Leave & CompOff Services', () => {
     ).rejects.toThrow(/today or earlier/i);
   });
 
-  it('enforces approval hierarchy (EMPLOYEE -> Manager+HR, MANAGER -> HR+Admin, HR -> Admin) and blocks self-approval', async () => {
+  it('enforces approval hierarchy (EMPLOYEE -> Manager+Admin, MANAGER -> HR+Admin, HR -> Admin) and blocks self-approval', async () => {
     const notifications: any[] = [];
     const empApprovers: Record<string, any> = {
       'EMP-10': {
@@ -562,14 +568,35 @@ describe('Leave & CompOff Services', () => {
 
     const hLeave = new LeaveService(store.prisma, policyService, compOffService, provider, notifStub);
 
-    // 1. Employee leave -> Manager + Location HR (NOT Admin)
-    await hLeave.applyLeave('EMP-10', {
+    // 1. Employee leave -> Respective Manager + ADMIN only (NOT HR)
+    const empLeave = await hLeave.applyLeave('EMP-10', {
       leaveType: LeaveType.CASUAL,
       startDate: '2026-12-15',
       endDate: '2026-12-15',
       reason: 'Family event',
     });
-    expect(notifications.map((n) => n.recipientId)).toEqual(['mgr1@company.com', 'pune.hr@company.com']);
+    expect(notifications.map((n) => n.recipientId)).toEqual(['mgr1@company.com', 'ADMIN']);
+    expect(notifications[0].metadata.targetRole).toBe('MANAGER');
+    expect(notifications[0].metadata.targetManagerEmail).toBe('mgr1@company.com');
+    expect(notifications[1].recipientType).toBe('ADMIN');
+    expect(notifications[1].metadata.targetRole).toBe('ADMIN');
+    expect(notifications[1].metadata.targetManagerEmail).toBeUndefined();
+
+    // HR cannot approve an Employee request routed only to Manager + Admin
+    await expect(
+      hLeave.reviewLeave(empLeave.id, 'HR-1', { status: 'APPROVED' }, { employeeId: 'HR-1', roles: ['HR_ADMIN'] }),
+    ).rejects.toThrow(/assigned Manager or an Administrator/i);
+
+    notifications.length = 0;
+
+    // 1b. Employee leave with no assigned Manager -> ADMIN only (NOT HR)
+    await hLeave.applyLeave('EMP-UNASSIGNED', {
+      leaveType: LeaveType.CASUAL,
+      startDate: '2026-12-17',
+      endDate: '2026-12-17',
+      reason: 'Errand',
+    });
+    expect(notifications.map((n) => `${n.recipientType}:${n.recipientId}`)).toEqual(['ADMIN:ADMIN']);
 
     notifications.length = 0;
 

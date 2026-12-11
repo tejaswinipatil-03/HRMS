@@ -5,7 +5,7 @@ import { HierarchyApproversInfo } from '../employee/interfaces/employee-provider
 import { NotificationClientService, resolveApproverRecipient } from './notification-client.service';
 
 export type RequesterRoleType = 'EMPLOYEE' | 'MANAGER' | 'HR';
-export type ApproverScopeType = 'MANAGER_AND_HR' | 'HR_AND_ADMIN' | 'ADMIN_ONLY';
+export type ApproverScopeType = 'MANAGER_AND_ADMIN' | 'MANAGER_AND_HR' | 'HR_AND_ADMIN' | 'ADMIN_ONLY';
 
 export interface HierarchyRoutingPlan {
   requesterRole: RequesterRoleType;
@@ -83,7 +83,7 @@ export function resolveHierarchyRoutingPlan(
     };
   }
 
-  // Case 1: Employee submits request -> Assigned Manager + Location HR(s)
+  // Case 1: Employee submits request -> Assigned Manager + Admin only (not HR)
   const managerEmail = approvers?.manager?.email
     ? approvers.manager.email.trim().toLowerCase()
     : null;
@@ -92,14 +92,43 @@ export function resolveHierarchyRoutingPlan(
 
   return {
     requesterRole: 'EMPLOYEE',
-    approverScope: 'MANAGER_AND_HR',
+    approverScope: 'MANAGER_AND_ADMIN',
     managerId,
     managerName,
     managerEmail,
-    targetHrEmails: resolvedHrEmails,
-    includeAdmins: false,
-    primaryTargetEmail: managerEmail || resolvedHrEmails[0] || cleanFallback || 'hr@company.com',
+    targetHrEmails: [],
+    includeAdmins: true,
+    primaryTargetEmail: managerEmail || 'admin@company.com',
   };
+}
+
+async function sendAdminRequestNotification(
+  notificationClient: NotificationClientService,
+  payload: {
+    type: string;
+    title: string;
+    body: string;
+  },
+  sharedMeta: Record<string, any>,
+  extraMeta: Record<string, any> = {},
+): Promise<void> {
+  const adminMeta: Record<string, any> = {
+    ...sharedMeta,
+    recipientEmail: 'admin@company.com',
+    ...extraMeta,
+  };
+  delete adminMeta.targetManagerEmail;
+  delete adminMeta.targetManagerId;
+  delete adminMeta.targetManagerName;
+
+  await notificationClient.sendNotification({
+    recipientId: 'ADMIN',
+    recipientType: 'ADMIN',
+    type: payload.type,
+    title: payload.title,
+    body: payload.body,
+    metadata: adminMeta,
+  });
 }
 
 export async function dispatchHierarchyRequestNotifications(
@@ -124,24 +153,15 @@ export async function dispatchHierarchyRequestNotifications(
   };
 
   if (plan.approverScope === 'ADMIN_ONLY') {
-    await notificationClient.sendNotification({
-      recipientId: 'ADMIN',
-      recipientType: 'ADMIN',
-      type: payload.type,
-      title: payload.title,
-      body: payload.body,
-      metadata: {
-        ...sharedMeta,
-        recipientEmail: 'admin@company.com',
-        hrEmail: 'admin@company.com',
-      },
+    await sendAdminRequestNotification(notificationClient, payload, sharedMeta, {
+      hrEmail: 'admin@company.com',
     });
     return;
   }
 
   if (plan.approverScope === 'HR_AND_ADMIN') {
-    for (const hrEmail of plan.targetHrEmails) {
-      await notificationClient.sendNotification({
+    const dispatches: Array<Promise<void>> = plan.targetHrEmails.map((hrEmail) =>
+      notificationClient.sendNotification({
         recipientId: hrEmail,
         recipientType: 'INDIVIDUAL',
         type: payload.type,
@@ -152,58 +172,78 @@ export async function dispatchHierarchyRequestNotifications(
           recipientEmail: hrEmail,
           hrEmail,
         },
-      });
-    }
-    await notificationClient.sendNotification({
-      recipientId: 'ADMIN',
-      recipientType: 'ADMIN',
-      type: payload.type,
-      title: payload.title,
-      body: payload.body,
-      metadata: {
-        ...sharedMeta,
-        recipientEmail: 'admin@company.com',
-      },
-    });
+      }),
+    );
+    dispatches.push(sendAdminRequestNotification(notificationClient, payload, sharedMeta));
+    await Promise.all(dispatches);
     return;
   }
 
-  // EMPLOYEE -> Assigned Manager + Location HR(s)
-  const recipients = Array.from(
-    new Set([plan.managerEmail, ...plan.targetHrEmails].filter(Boolean) as string[]),
-  );
+  // EMPLOYEE -> Assigned Manager + Admin only (not HR)
+  const recipients =
+    plan.approverScope === 'MANAGER_AND_ADMIN'
+      ? Array.from(new Set([plan.managerEmail].filter(Boolean) as string[]))
+      : Array.from(new Set([plan.managerEmail, ...plan.targetHrEmails].filter(Boolean) as string[]));
+  const dispatches: Array<Promise<void>> = [];
+  let adminNotified = false;
 
-  if (recipients.length === 0) {
+  if (recipients.length === 0 && plan.approverScope !== 'MANAGER_AND_ADMIN') {
     const fallback = resolveApproverRecipient(plan.primaryTargetEmail);
-    await notificationClient.sendNotification({
-      recipientId: fallback.recipientId,
-      recipientType: fallback.recipientType,
-      type: payload.type,
-      title: payload.title,
-      body: payload.body,
-      metadata: {
-        ...sharedMeta,
-        recipientEmail: fallback.normalizedEmail,
-      },
-    });
-    return;
-  }
-
-  for (const email of recipients) {
-    const target = resolveApproverRecipient(email);
-    await notificationClient.sendNotification({
-      recipientId: target.recipientId,
-      recipientType: target.recipientType,
-      type: payload.type,
-      title: payload.title,
-      body: payload.body,
-      metadata: {
+    if (fallback.recipientType === 'ADMIN') {
+      adminNotified = true;
+    }
+    dispatches.push(
+      notificationClient.sendNotification({
+        recipientId: fallback.recipientId,
+        recipientType: fallback.recipientType,
+        type: payload.type,
+        title: payload.title,
+        body: payload.body,
+        metadata: {
+          ...sharedMeta,
+          recipientEmail: fallback.normalizedEmail,
+        },
+      }),
+    );
+  } else {
+    for (const email of recipients) {
+      const target = resolveApproverRecipient(email);
+      if (target.recipientType === 'ADMIN') {
+        adminNotified = true;
+      }
+      const isManagerRecipient = Boolean(plan.managerEmail && email === plan.managerEmail);
+      const perRecipientMeta: Record<string, any> = {
         ...sharedMeta,
         recipientEmail: target.normalizedEmail,
-        targetRole: email === plan.managerEmail ? 'MANAGER' : 'HR',
-      },
-    });
+        targetRole: isManagerRecipient ? 'MANAGER' : target.recipientType === 'ADMIN' ? 'ADMIN' : 'HR',
+      };
+      if (!isManagerRecipient) {
+        delete perRecipientMeta.targetManagerEmail;
+        delete perRecipientMeta.targetManagerId;
+        delete perRecipientMeta.targetManagerName;
+      }
+      dispatches.push(
+        notificationClient.sendNotification({
+          recipientId: target.recipientId,
+          recipientType: target.recipientType,
+          type: payload.type,
+          title: payload.title,
+          body: payload.body,
+          metadata: perRecipientMeta,
+        }),
+      );
+    }
   }
+
+  if (plan.includeAdmins && !adminNotified) {
+    dispatches.push(
+      sendAdminRequestNotification(notificationClient, payload, sharedMeta, {
+        targetRole: 'ADMIN',
+      }),
+    );
+  }
+
+  await Promise.all(dispatches);
 }
 
 export function matchesApproverEmailFilter(
@@ -218,6 +258,16 @@ export function matchesApproverEmailFilter(
   // Admin-only requests never belong to a Manager/HR personal inbox filter
   if (scope === 'ADMIN_ONLY') {
     return target === 'admin' || target.includes('admin@');
+  }
+
+  // Employee requests (Manager + Admin only) never belong to an HR personal inbox filter
+  if (scope === 'MANAGER_AND_ADMIN') {
+    if (target === 'admin' || target.includes('admin@')) {
+      return true;
+    }
+    return Boolean(
+      meta.targetManagerEmail && String(meta.targetManagerEmail).trim().toLowerCase() === target,
+    );
   }
 
   if (meta.targetManagerEmail && String(meta.targetManagerEmail).trim().toLowerCase() === target) {
@@ -288,6 +338,14 @@ export function assertCanReviewByHierarchy(
     throw new AppException(
       ErrorCodes.FORBIDDEN,
       'Requests submitted by Managers can only be reviewed by Location HR or an Administrator',
+      HttpStatus.FORBIDDEN,
+    );
+  }
+
+  if (scope === 'MANAGER_AND_ADMIN' && isHr && !isAdmin) {
+    throw new AppException(
+      ErrorCodes.FORBIDDEN,
+      'Requests submitted by Employees can only be reviewed by their assigned Manager or an Administrator',
       HttpStatus.FORBIDDEN,
     );
   }
